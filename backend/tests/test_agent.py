@@ -223,10 +223,12 @@ async def test_conversation_is_returned_in_order(signed_in: httpx.AsyncClient, f
     assert [turn["goal"] for turn in turns] == ["第一句", "第二句"]
 
 
-async def test_missing_api_key_fails_the_turn(signed_in: httpx.AsyncClient, monkeypatch):
+@pytest.mark.parametrize("provider", ["deepseek", "dashscope"])
+async def test_missing_api_key_fails_the_turn(signed_in: httpx.AsyncClient, monkeypatch, provider):
     """模型不可用时必须明确失败，不能伪造成功结果。"""
     settings = get_settings()
-    monkeypatch.setattr(settings, "dashscope_api_key", "")
+    monkeypatch.setattr(settings, "planner_provider", provider)
+    monkeypatch.setattr(settings, f"{provider}_api_key", "")
     planner.cache_clear()
     session_id = (await open_session(signed_in))["id"]
 
@@ -234,7 +236,7 @@ async def test_missing_api_key_fails_the_turn(signed_in: httpx.AsyncClient, monk
 
     planner.cache_clear()
     assert turn["status"] == "failed"
-    assert "DASHSCOPE_API_KEY" in turn["error"]
+    assert f"{provider.upper()}_API_KEY" in turn["error"]
 
 
 async def test_blank_message_is_rejected(signed_in: httpx.AsyncClient):

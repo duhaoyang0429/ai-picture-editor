@@ -32,13 +32,23 @@ def _schema_of(spec: ToolSpec) -> dict:
 def planner():
     """绑定全部已注册工具的规划模型。工具增减无需改动此处。"""
     settings = get_settings()
-    if not settings.dashscope_api_key:
-        raise PlannerUnavailable("未配置 DASHSCOPE_API_KEY，对话指令不可用")
+    use_deepseek = settings.planner_provider == "deepseek"
+    if use_deepseek:
+        api_key = settings.deepseek_api_key
+        base_url = "https://api.deepseek.com"
+        if not api_key:
+            raise PlannerUnavailable("未配置 DEEPSEEK_API_KEY，对话指令不可用")
+    else:
+        api_key = settings.dashscope_api_key
+        base_url = f"{settings.dashscope_base_url}{_COMPATIBLE_PATH}"
+        if not api_key:
+            raise PlannerUnavailable("未配置 DASHSCOPE_API_KEY，对话指令不可用")
 
     model = ChatOpenAI(
         model=settings.planner_model,
-        api_key=settings.dashscope_api_key,
-        base_url=f"{settings.dashscope_base_url}{_COMPATIBLE_PATH}",
+        api_key=api_key,
+        base_url=base_url,
+        extra_body={"thinking": {"type": "disabled"}} if use_deepseek else None,
         temperature=0,
     )
     return model.bind_tools([_schema_of(spec) for spec in SPECS])

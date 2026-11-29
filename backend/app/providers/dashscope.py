@@ -32,7 +32,7 @@ class DashScopeImageProvider(ImageProvider):
     """百炼千问图像模型。
 
     文生图走异步任务（X-DashScope-Async + 轮询）。
-    图像编辑接口不支持异步，必须同步等待结果。
+    图像编辑走同步接口。
     """
 
     name = "dashscope"
@@ -93,15 +93,13 @@ class DashScopeImageProvider(ImageProvider):
             {"image": f"data:image/png;base64,{base64.b64encode(raw).decode()}"}
             for raw in request.references
         ]
-        content.append({"text": request.prompt})
 
         parameters: dict = {
             "n": request.count,
             "size": f"{request.width}*{request.height}",
             "watermark": False,
         }
-        if request.negative_prompt:
-            parameters["negative_prompt"] = request.negative_prompt
+        content.append(_prompt_part(self._model, request, parameters))
         if request.seed is not None:
             parameters["seed"] = request.seed
 
@@ -114,14 +112,12 @@ class DashScopeImageProvider(ImageProvider):
     def _edit_payload(self, request: EditRequest) -> dict:
         content = [
             {"image": f"data:image/png;base64,{base64.b64encode(request.image).decode()}"},
-            {"text": request.prompt},
         ]
         parameters: dict = {"n": request.count, "watermark": False}
         if request.width and request.height:
             width, height = _fit_edit_size(request.width, request.height)
             parameters["size"] = f"{width}*{height}"
-        if request.negative_prompt:
-            parameters["negative_prompt"] = request.negative_prompt
+        content.append(_prompt_part(self._edit_model, request, parameters))
         return {
             "model": self._edit_model,
             "input": {"messages": [{"role": "user", "content": content}]},
@@ -184,6 +180,16 @@ class DashScopeImageProvider(ImageProvider):
         if response.status_code != httpx.codes.OK or "code" in body:
             raise ProviderError(body.get("message") or f"模型服务错误 HTTP {response.status_code}")
         return body
+
+
+def _prompt_part(model: str, request: GenerateRequest | EditRequest, parameters: dict) -> dict:
+    prompt = request.prompt
+    if request.negative_prompt:
+        if model.startswith("qwen-image-2.1-"):
+            prompt = f"{prompt}\n请避免出现以下内容：{request.negative_prompt}"
+        else:
+            parameters["negative_prompt"] = request.negative_prompt
+    return {"text": prompt}
 
 
 def _extract_urls(output: dict) -> list[str]:

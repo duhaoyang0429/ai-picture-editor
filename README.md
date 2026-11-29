@@ -99,7 +99,9 @@ npm run dev
 
 访问 http://localhost:7301 ，健康检查见 http://localhost:7302/api/health （`api` / `database` / `storage` 全部为 `ok`）。
 
-需要真实模型能力时，在 `.env` 里把 `IMAGE_PROVIDER` 改为 `dashscope` 并填入 `DASHSCOPE_API_KEY`。
+真实生图和改图使用百炼。在项目根目录的 `.env` 中设置 `IMAGE_PROVIDER=dashscope` 并填入 `DASHSCOPE_API_KEY`。按示例配置，生图和改图均使用 `qwen-image-2.1-turbo`。
+
+自然语言指令由 `PLANNER_PROVIDER=deepseek`、`PLANNER_MODEL=deepseek-flash` 和 `DEEPSEEK_API_KEY` 单独配置。要使用百炼规划器，可设为 `PLANNER_PROVIDER=dashscope` 和 `PLANNER_MODEL=qwen-plus`。保存配置后重启后端和 worker。
 
 ## 测试
 
