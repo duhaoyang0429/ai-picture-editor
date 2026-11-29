@@ -50,6 +50,7 @@ export default function CanvasStage({
   onEditText?: (layerId: string, text: string) => void
 }) {
   const [containerRef, size] = useElementSize<HTMLDivElement>()
+  const stageRef = useRef<Konva.Stage>(null)
   const scale = useCanvasView((state) => state.scale)
   const x = useCanvasView((state) => state.x)
   const y = useCanvasView((state) => state.y)
@@ -161,11 +162,37 @@ export default function CanvasStage({
   return (
     <div
       ref={containerRef}
-      className={`bg-canvas relative h-full w-full overflow-hidden ${
+      className={`bg-canvas relative h-full w-full overflow-hidden ${selectMode === 'brush' ? 'touch-none' : ''} ${
         selecting || cropOpen ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
       }`}
+      onPointerDown={(event) => {
+        const stage = stageRef.current
+        if (selectMode !== 'brush' || !onStroke || !stage || !event.isPrimary || event.button !== 0) return
+        stage.setPointersPositions(event.nativeEvent)
+        const start = canvasPoint(stage)
+        if (!start) return
+        event.currentTarget.setPointerCapture(event.pointerId)
+        stroke.start(start)
+      }}
+      onPointerMove={(event) => {
+        const stage = stageRef.current
+        if (!stage || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        stage.setPointersPositions(event.nativeEvent)
+        const next = canvasPoint(stage)
+        if (next) stroke.move(next)
+      }}
+      onPointerUp={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+        const points = stroke.end()
+        event.currentTarget.releasePointerCapture(event.pointerId)
+        if (selectMode === 'brush' && points.length) onStroke?.(points)
+      }}
+      onPointerCancel={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) stroke.settle()
+      }}
     >
       <Stage
+        ref={stageRef}
         width={size.width}
         height={size.height}
         x={x}
@@ -173,21 +200,6 @@ export default function CanvasStage({
         scaleX={scale}
         scaleY={scale}
         draggable={stageDraggable}
-        onMouseDown={(event) => {
-          if (selectMode !== 'brush' || !onStroke) return
-          const point = canvasPoint(event.target.getStage())
-          if (point) stroke.start(point)
-        }}
-        onMouseMove={(event) => {
-          if (selectMode !== 'brush' || !onStroke) return
-          const point = canvasPoint(event.target.getStage())
-          if (point) stroke.move(point)
-        }}
-        onMouseUp={() => {
-          if (selectMode !== 'brush' || !onStroke) return
-          const points = stroke.end()
-          if (points.length) onStroke(points)
-        }}
         onClick={(event) => {
           if (selectMode !== 'point' || !onPoint) return
           const picked = canvasPoint(event.target.getStage())
