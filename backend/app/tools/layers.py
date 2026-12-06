@@ -30,7 +30,7 @@ from app.models.tool_run import ToolRun
 from app.providers import EditRequest, get_image_provider
 from app.services import assets, runs, selections
 from app.tools.base import HIDDEN_MASK, MaskRef, ToolSpec
-from app.tools.context import ToolError, document_of, flatten_session, require_session
+from app.tools.context import UserActionRequired, document_of, flatten_session, require_session
 from app.tools.target import require_selection
 
 _RECONSTRUCT = (
@@ -107,7 +107,7 @@ async def promote_object_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     document = document_of(record)
     if run.params.get("revision") not in (None, record.revision):
-        raise ToolError("选区已过期，请重新选择")
+        raise UserActionRequired("选区已过期，请重新选择")
     mask = await require_selection(
         session, record, run.params.get("mask_asset_id"), "请先点选或涂抹要拆出的物体"
     )
@@ -121,7 +121,7 @@ async def promote_object_exec(session: AsyncSession, run: ToolRun) -> dict:
     try:
         cut, left, top, width, height = cut_object(source, mask)
     except EmptyCut as exc:
-        raise ToolError("选区为空，请重新选择") from exc
+        raise UserActionRequired("选区为空，请重新选择") from exc
 
     await runs.report(session, run, 45, "修复原位置")
     filled = await _fill_hole(session, run, source, mask)

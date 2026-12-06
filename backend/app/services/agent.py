@@ -7,17 +7,22 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app import agent
 from app.agent import plan as plan_mod
+from app.edits.split import already_split
 from app.layers import Layer, LayerDocument, LayerKind
 from app.models import AgentRun, EditSession, ToolRun
 from app.models.tool_run import RunStatus
 from app.services import assets, runs, selections, sessions, tools
 from app.tools import spec_of
+from app.tools.context import FailureKind
 
 logger = logging.getLogger(__name__)
 
 # 只带最近几轮：画布文档才是真正的长期状态，对话记忆只负责消解指代
 _MEMORY_TURNS = 5
 _MEMORY_CHARS = 120
+# 默认停止，只有明确可由计划修复的失败类别才允许触发重规划
+_REPLAN_KINDS = {FailureKind.TARGET_MISSING}
+_LAYER_CREATORS = {"split_layers", "promote_object_to_layer"}
 
 
 class TurnNotFound(Exception):
@@ -152,11 +157,36 @@ async def _pin_selection(
     mask_asset_id = (stored or {}).get("mask_asset_id")
     if not mask_asset_id:
         return steps
+    return _apply_mask(steps, mask_asset_id)
+
+
+def _apply_mask(steps: list[dict], mask_asset_id: str) -> list[dict]:
     for step in steps:
         params = step["params"]
         if _wants_mask(step["tool"]) and not params.get("mask_asset_id"):
             step["params"] = {**params, "mask_asset_id": mask_asset_id}
     return steps
+
+
+async def _inherit_selection(
+    session: AsyncSession,
+    record: EditSession,
+    failed: dict,
+    steps: list[dict],
+    revised: list[dict],
+) -> list[dict]:
+    """重规划保留原步骤钉死的遮罩，避免选区被清除后退化成整层编辑。"""
+    mask_asset_id = failed["params"].get("mask_asset_id") or next(
+        (
+            step["params"].get("mask_asset_id")
+            for step in steps
+            if step["params"].get("mask_asset_id")
+        ),
+        None,
+    )
+    if mask_asset_id:
+        return _apply_mask(revised, mask_asset_id)
+    return await _pin_selection(session, record, revised)
 
 
 def _wants_mask(tool: str) -> bool:
@@ -208,7 +238,9 @@ async def retry(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) 
     return await _advance(session, turn)
 
 
-async def continue_plan(session: AsyncSession, run: ToolRun) -> None:
+async def continue_plan(
+    session: AsyncSession, run: ToolRun, *, failure_kind: FailureKind | None = None
+) -> None:
     """某一步结束后推进后续依赖，刷新后也能从已落库的计划接着跑。"""
     if run.session_id is None:
         return
@@ -222,7 +254,9 @@ async def continue_plan(session: AsyncSession, run: ToolRun) -> None:
             step["status"] = run.status.value
     turn.plan = steps
     _touch(turn)
-    if run.status is RunStatus.FAILED and await _reflect(session, turn, run, steps):
+    if run.status is RunStatus.FAILED and await _reflect(
+        session, turn, run, steps, failure_kind
+    ):
         return
     # 先不落库：同步的下一步（如翻转）跟这次一起提交，前端不会捞到「上一步完了、下一步还没开始」
     await _advance(session, turn)
@@ -238,15 +272,89 @@ async def turns_of(session: AsyncSession, record: EditSession, limit: int = 50) 
     return list(result)
 
 
-async def _reflect(
-    session: AsyncSession, turn: AgentRun, run: ToolRun, steps: list[dict]
-) -> bool:
-    """失败后自动重规划一次；返回是否已接管本次推进。
+def _unique_layer_match(reference: str, document: LayerDocument) -> Layer | None:
+    """仅当失败参数本身经去后缀/大小写归一化后在画布上唯一匹配某个图层时返回它。"""
+    raw = reference.strip().strip("「」“”\"'")
+    if not raw:
+        return None
+    candidates = {raw.removesuffix(suffix).strip().lower() for suffix in ("", "层", "图层")} - {""}
+    matches = [
+        layer
+        for layer in document.layers
+        if layer.id.lower() in candidates or layer.name.lower() in candidates
+    ]
+    return matches[0] if len(matches) == 1 else None
 
-    每轮计划最多重规划一次：只要已有步骤被标记过 replanned，就不再重试。
-    """
-    if any(step.get("replanned") for step in steps):
-        return False
+
+def _reject_replan(
+    failed: dict,
+    revised: list[dict],
+    remaining: list[str],
+    document: LayerDocument,
+) -> str | None:
+    """校验重规划是否守住原目标：拒绝换无关工具，也禁止无依据偷换目标图层。"""
+    repaired_index = next(
+        (idx for idx, step in enumerate(revised) if step["tool"] == failed["tool"]),
+        None,
+    )
+    if repaired_index is None:
+        return "修正方案偏离了原编辑目标，已停止执行。"
+
+    prefix = revised[:repaired_index]
+    repaired = revised[repaired_index]
+    tail = revised[repaired_index + 1 :]
+
+    if any(step["tool"] not in _LAYER_CREATORS for step in prefix):
+        return "修正方案偏离了原编辑目标，已停止执行。"
+    if any(step["tool"] == "split_layers" for step in prefix) and already_split(document):
+        return "当前画布已拆层，无法确定这一步要修改的图层，请告诉我具体的图层名。"
+    if len(tail) > len(remaining) or any(step["tool"] not in remaining for step in tail):
+        return "修正方案包含了与原计划无关的操作，已停止执行。"
+
+    if not prefix:
+        old_layer = (failed["params"].get("layer_id") or "").strip()
+        new_layer = (repaired["params"].get("layer_id") or "").strip()
+        if old_layer:
+            matched = _unique_layer_match(old_layer, document)
+            if matched is None or not new_layer:
+                return "无法确定这一步要修改的图层，请告诉我具体的图层名。"
+            if new_layer.lower() not in {matched.id.lower(), matched.name.lower()}:
+                return "修正方案偏离了原来的目标图层，已停止执行。"
+            repaired["params"] = {**repaired["params"], "layer_id": matched.id}
+    return None
+
+
+async def _stop_on_failure(
+    session: AsyncSession,
+    turn: AgentRun,
+    steps: list[dict],
+    error: str,
+    reply: str | None = None,
+) -> bool:
+    steps = plan_mod.cancel_remaining(steps)
+    turn.plan = steps
+    if reply is not None:
+        turn.reply = reply
+    turn.error = error
+    turn.status = RunStatus(plan_mod.settle(steps))
+    _touch(turn)
+    await session.commit()
+    await session.refresh(turn)
+    return True
+
+
+async def _reflect(
+    session: AsyncSession,
+    turn: AgentRun,
+    run: ToolRun,
+    steps: list[dict],
+    failure_kind: FailureKind | None,
+) -> bool:
+    """失败后仅对明确可恢复的错误自动重规划一次；返回是否已接管本次推进。"""
+    error = run.error or "执行失败，请重试"
+    if any(step.get("replanned") for step in steps) or failure_kind not in _REPLAN_KINDS:
+        return await _stop_on_failure(session, turn, steps, error)
+
     failed = next((step for step in steps if step.get("run_id") == str(run.id)), None)
     if failed is None:
         return False
@@ -255,7 +363,6 @@ async def _reflect(
     except sessions.SessionNotFound:
         return False
 
-    error = run.error or "执行失败，请重试"
     remaining = [step["tool"] for step in steps if step["status"] == plan_mod.PENDING]
     try:
         reply, revised = await agent.revise(
@@ -268,20 +375,21 @@ async def _reflect(
         )
     except Exception:
         logger.exception("自动重规划异常 turn_id=%s", turn.id)
-        return False
+        return await _stop_on_failure(session, turn, steps, error)
 
     failed["replanned"] = True
-    steps = plan_mod.cancel_remaining(steps)
     if not revised:
-        turn.plan = steps
-        turn.error = error
-        turn.status = RunStatus(plan_mod.settle(steps))
-        _touch(turn)
-        await session.commit()
-        await session.refresh(turn)
-        return True
+        return await _stop_on_failure(session, turn, steps, error, reply=reply)
 
-    failed["superseded"] = True
+    document = LayerDocument.model_validate(record.document)
+    rejection = _reject_replan(failed, revised, remaining, document)
+    if rejection is not None:
+        return await _stop_on_failure(
+            session, turn, steps, f"{error}。{rejection}", reply=rejection
+        )
+
+    revised = await _inherit_selection(session, record, failed, steps, revised)
+    steps = plan_mod.supersede_replaced(steps, failed["id"])
     turn.plan = steps + revised
     turn.reply = f"上一步没有成功，已重新规划。{reply}"
     turn.error = None
@@ -302,7 +410,7 @@ async def _advance(session: AsyncSession, turn: AgentRun) -> AgentRun:
             if spec_of(step["tool"]).needs_approval and not step.get("approved"):
                 step["status"] = plan_mod.WAITING
                 continue
-            run = await tools.submit(
+            run = await tools.create_run(
                 session, turn.user_id, step["tool"], step["params"], turn.session_id
             )
             step["run_id"] = str(run.id)
@@ -311,6 +419,18 @@ async def _advance(session: AsyncSession, turn: AgentRun) -> AgentRun:
             turn.status = RunStatus.RUNNING
             _touch(turn)
             await session.commit()
+
+            failure_kind = await tools.dispatch(session, run, notify_plan=False)
+            step["status"] = run.status.value
+            turn.plan = steps
+            _touch(turn)
+            await session.commit()
+
+            if run.status is RunStatus.FAILED and await _reflect(
+                session, turn, run, steps, failure_kind
+            ):
+                await session.refresh(turn)
+                return turn
             progressed = run.status is RunStatus.SUCCEEDED
 
     turn.plan = steps

@@ -66,7 +66,7 @@ def ready(steps: list[dict]) -> list[dict]:
 
 
 def settle(steps: list[dict]) -> str:
-    """根据步骤状态汇总整轮计划；被重规划替换的失败步骤不计入。"""
+    """根据步骤状态汇总整轮计划；被重规划替换的步骤不计入。"""
     statuses = [step["status"] for step in steps if not step.get("superseded")]
     if any(status in _OPEN for status in statuses):
         if any(status == WAITING for status in statuses) and not any(
@@ -90,6 +90,19 @@ def cancel_remaining(steps: list[dict]) -> list[dict]:
         {**step, "status": CANCELED} if step["status"] in {PENDING, WAITING} else step
         for step in steps
     ]
+
+
+def supersede_replaced(steps: list[dict], failed_id: str) -> list[dict]:
+    """标记被重规划取代的失败步骤与待执行步骤，保留已成功步骤。"""
+    replaced: list[dict] = []
+    for step in steps:
+        if step["id"] == failed_id:
+            replaced.append({**step, "superseded": True})
+        elif step["status"] in {PENDING, WAITING}:
+            replaced.append({**step, "status": CANCELED, "superseded": True})
+        else:
+            replaced.append(step)
+    return replaced
 
 
 def _is_ready(step: dict, by_id: dict[str, dict]) -> bool:

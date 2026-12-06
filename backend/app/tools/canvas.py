@@ -19,7 +19,7 @@ from app.layers import LayerMissing
 from app.models import ToolRun
 from app.ratios import Ratio
 from app.tools.base import LayerRef, ToolSpec
-from app.tools.context import ToolError, document_of, require_session
+from app.tools.context import TargetLayerMissing, ToolError, document_of, require_session
 
 _LAYER = "layer_id"
 # 拖角缩放同时移动中心，位置由界面算好回填，模型只管倍率
@@ -116,7 +116,9 @@ async def _apply(session: AsyncSession, run: ToolRun, mutate) -> dict:
     record = await require_session(session, run)
     try:
         document = mutate(document_of(record), run.params)
-    except (LayerMissing, EditError) as exc:
+    except LayerMissing as exc:
+        raise TargetLayerMissing(str(exc)) from exc
+    except EditError as exc:
         raise ToolError(str(exc)) from exc
     return {"document": document.model_dump(mode="json")}
 

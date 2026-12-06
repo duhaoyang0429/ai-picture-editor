@@ -9,7 +9,7 @@ from app.models.tool_run import ToolRun
 from app.providers import EditRequest, get_image_provider
 from app.services import runs, selections
 from app.tools.base import HIDDEN_MASK, LayerRef, MaskRef, ToolSpec
-from app.tools.context import ToolError, document_of, require_session
+from app.tools.context import ToolError, UserActionRequired, document_of, require_session
 from app.tools.target import (
     layer_image,
     layer_under_mask,
@@ -49,7 +49,7 @@ async def _edit_region(session: AsyncSession, run: ToolRun, *, scoped: str, whol
     """按「图层 × 选区」改一层：有选区只改选区内，没选区改整层。"""
     record = await require_session(session, run)
     if run.params.get("revision") not in (None, record.revision):
-        raise ToolError("选区已过期，请重新选择")
+        raise UserActionRequired("选区已过期，请重新选择")
 
     document = document_of(record)
     mask = await selection_mask(session, record, run.params.get("mask_asset_id"))
@@ -91,6 +91,18 @@ async def replace_region_exec(session: AsyncSession, run: ToolRun) -> dict:
     )
 
 
+def _region_detail(base: str):
+    def _detail(params: dict) -> str | None:
+        layer = (params.get("layer_id") or "").strip()
+        prompt = (params.get("prompt") or "").strip()
+        if len(prompt) > 16:
+            prompt = prompt[:16].rstrip() + "…"
+        parts = [part for part in (layer, prompt) if part]
+        return f"{base}（{'：'.join(parts)}）" if parts else None
+
+    return _detail
+
+
 ERASE_REGION = ToolSpec(
     name="erase_region",
     label="局部消除",
@@ -103,6 +115,7 @@ ERASE_REGION = ToolSpec(
     queued=True,
     session_required=True,
     agent_hidden=HIDDEN_MASK,
+    detail=_region_detail("局部消除"),
 )
 
 REPLACE_REGION = ToolSpec(
@@ -118,4 +131,5 @@ REPLACE_REGION = ToolSpec(
     queued=True,
     session_required=True,
     agent_hidden=HIDDEN_MASK,
+    detail=_region_detail("局部替换"),
 )

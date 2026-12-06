@@ -11,7 +11,7 @@ from app.providers import ProviderError
 from app.queue import enqueue
 from app.services import assets, runs, sessions
 from app.tools import UnknownTool, spec_of
-from app.tools.context import ToolError
+from app.tools.context import FailureKind, ToolError
 
 TASK = "run_tool"
 
@@ -31,7 +31,7 @@ def validate(tool: str, params: dict) -> dict:
         raise InvalidParams(_first_error(exc)) from exc
 
 
-async def submit(
+async def create_run(
     session: AsyncSession,
     user_id: uuid.UUID,
     tool: str,
@@ -41,35 +41,70 @@ async def submit(
     spec = spec_of(tool)
     if spec.session_required and session_id is None:
         raise InvalidParams("此工具需要在编辑会话中使用")
+    return await runs.create(session, user_id, tool, validate(tool, params), session_id)
 
-    run = await runs.create(session, user_id, tool, validate(tool, params), session_id)
-    if spec.queued:
+
+async def dispatch(
+    session: AsyncSession,
+    run: ToolRun,
+    *,
+    notify_plan: bool = True,
+) -> FailureKind | None:
+    if spec_of(run.tool).queued:
         await enqueue(TASK, run.id)
-    else:
-        await execute(session, run)
-        await session.refresh(run)
+        return None
+    failure_kind = await execute(session, run, notify_plan=notify_plan)
+    await session.refresh(run)
+    return failure_kind
+
+
+async def submit(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    tool: str,
+    params: dict,
+    session_id: uuid.UUID | None = None,
+) -> ToolRun:
+    run = await create_run(session, user_id, tool, params, session_id)
+    await dispatch(session, run)
     return run
 
 
-async def execute(session: AsyncSession, run: ToolRun) -> None:
+async def execute(
+    session: AsyncSession,
+    run: ToolRun,
+    *,
+    notify_plan: bool = True,
+) -> FailureKind | None:
     """统一的执行外壳：状态流转与失败兜底集中在此，具体工具只返回结果。"""
+    failure_kind: FailureKind | None = None
     try:
         spec = spec_of(run.tool)
         await runs.start(session, run)
         result = await spec.handler(session, run)
         await _record(session, run, result)
-    except (ProviderError, UnknownTool, ToolError) as exc:
+    except ProviderError as exc:
+        failure_kind = FailureKind.INFRA
+        await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
+    except ToolError as exc:
+        failure_kind = exc.kind
+        await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
+    except UnknownTool as exc:
+        failure_kind = FailureKind.NON_RECOVERABLE
         await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
     except Exception:
+        failure_kind = FailureKind.INFRA
         logger.exception("工具执行异常 tool=%s run_id=%s", run.tool, run.id)
         await session.rollback()
         await runs.finish(session, run, status=RunStatus.FAILED, error="执行失败，请重试")
     else:
         await runs.finish(session, run, status=RunStatus.SUCCEEDED, result=result)
 
-    from app.services import agent as agent_service
+    if notify_plan:
+        from app.services import agent as agent_service
 
-    await agent_service.continue_plan(session, run)
+        await agent_service.continue_plan(session, run, failure_kind=failure_kind)
+    return failure_kind
 
 
 async def _record(session: AsyncSession, run: ToolRun, result: dict) -> None:

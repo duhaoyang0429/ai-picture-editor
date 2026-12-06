@@ -16,7 +16,7 @@ from app.models import EditSession, ToolRun
 from app.models.asset import AssetKind, AssetSource
 from app.services import assets, selections
 from app.services.selections import EmptySelection, StaleSelection
-from app.tools.context import ToolError, document_of
+from app.tools.context import TargetLayerMissing, ToolError, UserActionRequired, document_of
 
 STALE_SELECTION = "画幅已变，选区失效，请重新选择"
 
@@ -30,7 +30,7 @@ async def selection_mask(
     except EmptySelection:
         return None
     except StaleSelection as exc:
-        raise ToolError(STALE_SELECTION) from exc
+        raise UserActionRequired(str(exc) or STALE_SELECTION) from exc
 
 
 async def require_selection(
@@ -38,7 +38,7 @@ async def require_selection(
 ) -> bytes:
     mask = await selection_mask(session, record, mask_asset_id)
     if mask is None:
-        raise ToolError(missing)
+        raise UserActionRequired(missing)
     return mask
 
 
@@ -47,7 +47,7 @@ def resolve_target(document: LayerDocument, layer_id: str | None) -> Layer:
     try:
         return resolve_layer(document, layer_id)
     except LayerMissing as exc:
-        raise ToolError(str(exc)) from exc
+        raise TargetLayerMissing(str(exc)) from exc
 
 
 async def layer_image(session: AsyncSession, record: EditSession, layer: Layer) -> bytes:

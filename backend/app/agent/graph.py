@@ -1,3 +1,4 @@
+import json
 from functools import lru_cache
 from typing import TypedDict
 
@@ -7,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.llm import planner
 from app.agent.plan import PlanError, validate
 from app.services import tools as tool_service
-from app.tools import UnknownTool, label_of
+from app.tools import UnknownTool, label_of, spec_of
 
 _SYSTEM = """你是电商图片修图助手，通过调用工具完成用户的修图请求。
 
@@ -105,13 +106,20 @@ async def revise(
     remaining: list[str],
 ) -> tuple[str, list[dict]]:
     """失败后带错误信息重新规划一次，只返回修正后的剩余步骤。"""
+    hidden = set(spec_of(failed["tool"]).agent_hidden)
+    visible_params = {
+        key: value for key, value in (failed.get("params") or {}).items() if key not in hidden
+    }
     notice = (
         "上一版计划执行失败，请只给出修正后的剩余步骤。\n"
         f"原目标：{goal}\n"
         f"失败的工具：{failed['tool']}\n"
+        f"失败的参数：{json.dumps(visible_params, ensure_ascii=False)}\n"
         f"失败原因：{error}\n"
         f"尚未执行的工具：{'、'.join(remaining) or '无'}\n"
-        "已经成功的步骤不要重复；无法修正时不要调用工具，只用一句话说明。"
+        "规则：保留原编辑目标，不要擅自换成无关工具，也不要把不存在的图层擅自改到其他层；"
+        "只有在需要补齐前置拆层/提层步骤、或修正明确图层名拼写时才调用工具；"
+        "已经成功的步骤不要重复；无法确定目标图层或无法修正时不要调用工具，只用一句话说明。"
     )
     message = await planner().ainvoke(
         [

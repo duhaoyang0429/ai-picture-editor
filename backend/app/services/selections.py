@@ -126,8 +126,16 @@ async def mask_bytes(
     asset_id = mask_asset_id or (stored or {}).get("mask_asset_id")
     if not asset_id:
         raise EmptySelection
-    asset = await assets.get_for_user(session, record.user_id, uuid.UUID(asset_id))
+    try:
+        parsed = uuid.UUID(asset_id)
+    except ValueError as exc:
+        if mask_asset_id:
+            raise StaleSelection("选区失效，请重新选择") from exc
+        raise EmptySelection from exc
+    asset = await assets.get_for_user(session, record.user_id, parsed)
     if asset is None:
+        if mask_asset_id:
+            raise StaleSelection("选区失效，请重新选择")
         raise EmptySelection
     canvas = record.document
     # 画幅变了就别把旧遮罩拉伸上去，明确判为失效
