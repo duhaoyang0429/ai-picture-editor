@@ -1,12 +1,21 @@
 import json
 from functools import lru_cache
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.llm import planner
-from app.agent.plan import PlanError, validate
+from app.agent.plan import (
+    LAYER_CREATORS,
+    IssueKind,
+    PlanError,
+    PlanIssue,
+    PlanValidationError,
+    validate,
+)
+from app.edits.split import already_split
+from app.layers import AmbiguousLayer, LayerDocument, LayerMissing, resolve_unique_layer
 from app.services import tools as tool_service
 from app.tools import UnknownTool, label_of, spec_of
 
@@ -46,15 +55,27 @@ _FALLBACK_REPLY = "没太理解这条指令，换个说法或说得更具体一�
 _REFUSAL_LIMIT = 60
 
 
+class PlanResult(NamedTuple):
+    reply: str
+    plan: list[dict]
+    error: str | None = None
+
+
 class AgentState(TypedDict):
     goal: str
     context: str
     memory: str
+    document: LayerDocument | None
     plan: list[dict]
     reply: str
+    attempts: int
+    issue: PlanIssue | None
+    original_plan: list[dict]
+    original_issue: PlanIssue | None
+    error: str | None
 
 
-async def _plan(state: AgentState) -> AgentState:
+async def _plan(state: AgentState) -> dict:
     message = await planner().ainvoke(
         [
             SystemMessage(
@@ -66,15 +87,164 @@ async def _plan(state: AgentState) -> AgentState:
     return {
         "plan": [{"tool": call["name"], "params": call["args"]} for call in message.tool_calls],
         "reply": _text_of(message),
+        "issue": None,
+        "error": None,
     }
 
 
-def _verify(state: AgentState) -> AgentState:
+def _check_repair_drift(
+    original_plan: list[dict],
+    issue: PlanIssue | None,
+    repaired_plan: list[dict],
+    document: LayerDocument | None,
+    goal: str,
+) -> str | None:
+    """规划期二次校验防漂移：锁定原工具和未出错字段，禁止偷换目标或擅加无关操作。"""
+    if issue is None or issue.step_index is None or issue.tool is None:
+        return None
+
+    orig_tools = [step["tool"] for step in original_plan]
+    new_tools = [step["tool"] for step in repaired_plan]
+
+    if issue.kind is IssueKind.INVALID_PARAMS:
+        if new_tools != orig_tools:
+            return "修正方案偏离了原编辑目标，已停止执行。"
+        repaired_params = repaired_plan[issue.step_index]["params"]
+        for key, value in issue.params.items():
+            if key in issue.invalid_fields or value is None:
+                continue
+            if key == "layer_id" and document is not None:
+                try:
+                    expected = resolve_unique_layer(document, str(value), goal=goal).id
+                except (LayerMissing, AmbiguousLayer):
+                    expected = str(value)
+                if repaired_params.get("layer_id") != expected:
+                    return "修正方案偏离了原来的目标图层，已停止执行。"
+            elif repaired_params.get(key) != value:
+                return "修正方案改动了未出错的参数，已停止执行。"
+        return None
+
+    if issue.kind is IssueKind.TARGET_MISSING:
+        if issue.tool not in new_tools:
+            return "修正方案偏离了原编辑目标，已停止执行。"
+        allowed = set(orig_tools) | set(LAYER_CREATORS)
+        if any(tool not in allowed for tool in new_tools):
+            return "修正方案包含了与原计划无关的操作，已停止执行。"
+        pos = new_tools.index(issue.tool)
+        creators = [tool for tool in new_tools[:pos] if tool in LAYER_CREATORS]
+        if not creators:
+            return "无法确定这一步要修改的图层，请告诉我具体的图层名。"
+        if document is not None and "split_layers" in creators and already_split(document):
+            return "当前画布已拆层，无法确定这一步要修改的图层，请告诉我具体的图层名。"
+        return None
+
+    if issue.kind is IssueKind.WRONG_LAYER_KIND:
+        if issue.tool not in new_tools:
+            return "修正方案偏离了原编辑目标，已停止执行。"
+        allowed = set(orig_tools) | set(LAYER_CREATORS)
+        if any(tool not in allowed for tool in new_tools):
+            return "修正方案包含了与原计划无关的操作，已停止执行。"
+        pos = new_tools.index(issue.tool)
+        repaired_params = repaired_plan[pos]["params"]
+        for key, value in issue.params.items():
+            if key == "layer_id" or value is None:
+                continue
+            if repaired_params.get(key) != value:
+                return "修正方案改动了原编辑要求，已停止执行。"
+        return None
+
+    return None
+
+
+def _verify(state: AgentState) -> dict:
     """模型给出的计划一律经服务端校验，不可直接执行。"""
+    if not state["plan"]:
+        return {"plan": [], "issue": None, "error": None}
+
     try:
-        return {"plan": validate(state["plan"])}
+        checked = validate(
+            state["plan"],
+            document=state.get("document"),
+            goal=state["goal"],
+        )
+    except PlanValidationError as exc:
+        issue = exc.issue
+        if issue.needs_clarification:
+            return {"plan": [], "issue": issue, "reply": issue.message, "error": None}
+        if issue.repairable and state["attempts"] == 0:
+            return {
+                "plan": [],
+                "issue": issue,
+                "original_plan": state["plan"],
+                "original_issue": issue,
+                "error": None,
+            }
+        message = f"这一步暂时执行不了：{exc}"
+        return {"plan": [], "issue": issue, "reply": message, "error": message}
     except (UnknownTool, tool_service.InvalidParams, PlanError) as exc:
-        return {"plan": [], "reply": f"这一步暂时执行不了：{exc}"}
+        message = f"这一步暂时执行不了：{exc}"
+        return {
+            "plan": [],
+            "issue": PlanIssue(kind=IssueKind.STRUCTURE, message=str(exc)),
+            "reply": message,
+            "error": message,
+        }
+
+    if state["attempts"] > 0:
+        drift = _check_repair_drift(
+            state["original_plan"],
+            state["original_issue"],
+            checked,
+            state.get("document"),
+            state["goal"],
+        )
+        if drift is not None:
+            return {
+                "plan": [],
+                "issue": PlanIssue(kind=IssueKind.STRUCTURE, message=drift),
+                "reply": drift,
+                "error": drift,
+            }
+
+    return {"plan": checked, "issue": None, "error": None}
+
+
+async def _repair_plan(state: AgentState) -> dict:
+    """对可修正的规划期校验错误给模型一次修正机会，修完必须回到 verify 复检。"""
+    issue = state["issue"]
+    assert issue is not None
+    notice = (
+        "你刚才给出的计划未通过服务端校验，请根据用户原话与校验错误修正一次。\n"
+        f"原目标：{state['goal']}\n"
+        f"出错的工具：{issue.tool or '未知'}\n"
+        f"出错的参数：{json.dumps(issue.params, ensure_ascii=False)}\n"
+        f"校验错误：{issue.message}\n"
+        "规则：\n"
+        "- 只修正出错的部分，保持原工具与未出错的参数（如目标图层、编辑要求）不变；\n"
+        "- 若只是缺少前置拆层/提层步骤，可补齐后再执行原工具；\n"
+        "- 不要把不存在的图层擅自改到其他层，也不要换成无关工具；\n"
+        "- 若用户要求超出工具支持的能力范围或无法确定目标图层，不要调用工具，只用一句话向用户说明。"
+    )
+    message = await planner().ainvoke(
+        [
+            SystemMessage(
+                _SYSTEM.format(context=state["context"], memory=state["memory"] or "（无）")
+            ),
+            HumanMessage(notice),
+        ]
+    )
+    return {
+        "plan": [{"tool": call["name"], "params": call["args"]} for call in message.tool_calls],
+        "reply": _text_of(message),
+        "attempts": state["attempts"] + 1,
+    }
+
+
+def _route_after_verify(state: AgentState) -> str:
+    issue = state["issue"]
+    if issue is not None and issue.repairable and state["attempts"] == 0:
+        return "repair_plan"
+    return END
 
 
 @lru_cache
@@ -82,19 +252,43 @@ def _graph():
     builder = StateGraph(AgentState)
     builder.add_node("plan", _plan)
     builder.add_node("verify", _verify)
+    builder.add_node("repair_plan", _repair_plan)
 
     builder.add_edge(START, "plan")
     builder.add_edge("plan", "verify")
-    builder.add_edge("verify", END)
+    builder.add_conditional_edges(
+        "verify", _route_after_verify, {"repair_plan": "repair_plan", END: END}
+    )
+    builder.add_edge("repair_plan", "verify")
     return builder.compile()
 
 
-async def run(goal: str, context: str, memory: str = "") -> tuple[str, list[dict]]:
-    """规划并校验一轮指令，返回答复与尚未下发的计划。"""
+async def run(
+    goal: str,
+    context: str,
+    memory: str = "",
+    *,
+    document: LayerDocument | None = None,
+) -> PlanResult:
+    """规划并校验一轮指令，返回答复、尚未下发的计划与校验错误。"""
     state = await _graph().ainvoke(
-        {"goal": goal, "context": context, "memory": memory, "plan": [], "reply": ""}
+        {
+            "goal": goal,
+            "context": context,
+            "memory": memory,
+            "document": document,
+            "plan": [],
+            "reply": "",
+            "attempts": 0,
+            "issue": None,
+            "original_plan": [],
+            "original_issue": None,
+            "error": None,
+        }
     )
-    return spoken(state["reply"], state["plan"]), state["plan"]
+    if state["error"]:
+        return PlanResult(state["error"], [], state["error"])
+    return PlanResult(spoken(state["reply"], state["plan"]), state["plan"], None)
 
 
 async def revise(

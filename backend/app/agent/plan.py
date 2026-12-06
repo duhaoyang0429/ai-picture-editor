@@ -1,5 +1,9 @@
+import enum
+from dataclasses import dataclass, field
+
+from app.layers import AmbiguousLayer, LayerDocument, LayerKind, LayerMissing, resolve_unique_layer
 from app.services import tools as tool_service
-from app.tools import spec_of
+from app.tools import UnknownTool, spec_of
 
 MAX_STEPS = 8
 
@@ -14,9 +18,52 @@ CANCELED = "canceled"
 _OPEN = {PENDING, WAITING, QUEUED, RUNNING}
 _BLOCKED = {FAILED, CANCELED}
 
+LAYER_CREATORS = frozenset({"split_layers", "promote_object_to_layer"})
+_IMAGE_ONLY_TOOLS = frozenset(
+    {"replace_region", "erase_region", "remove_background", "adjust_image"}
+)
+_TEXT_ONLY_TOOLS = frozenset({"set_layer_text"})
+
+
+class IssueKind(enum.StrEnum):
+    INVALID_PARAMS = "invalid_params"
+    UNKNOWN_TOOL = "unknown_tool"
+    TARGET_MISSING = "target_missing"
+    AMBIGUOUS_LAYER = "ambiguous_layer"
+    WRONG_LAYER_KIND = "wrong_layer_kind"
+    STRUCTURE = "structure"
+
+
+@dataclass(frozen=True)
+class PlanIssue:
+    kind: IssueKind
+    message: str
+    step_index: int | None = None
+    tool: str | None = None
+    params: dict = field(default_factory=dict)
+    invalid_fields: tuple[str, ...] = ()
+
+    @property
+    def repairable(self) -> bool:
+        return self.kind in {
+            IssueKind.INVALID_PARAMS,
+            IssueKind.TARGET_MISSING,
+            IssueKind.WRONG_LAYER_KIND,
+        }
+
+    @property
+    def needs_clarification(self) -> bool:
+        return self.kind is IssueKind.AMBIGUOUS_LAYER
+
 
 class PlanError(Exception):
     pass
+
+
+class PlanValidationError(PlanError):
+    def __init__(self, issue: PlanIssue) -> None:
+        super().__init__(issue.message)
+        self.issue = issue
 
 
 def assemble(raw: list[dict]) -> list[dict]:
@@ -51,13 +98,122 @@ def assemble(raw: list[dict]) -> list[dict]:
     return steps
 
 
-def validate(raw: list[dict]) -> list[dict]:
+def _validate_layer(
+    tool_name: str,
+    params: dict,
+    document: LayerDocument,
+    goal: str,
+    step_index: int,
+) -> dict:
+    raw_layer_id = params.get("layer_id")
+    if not raw_layer_id:
+        return params
+    try:
+        layer = resolve_unique_layer(document, raw_layer_id, goal=goal)
+    except AmbiguousLayer as exc:
+        raise PlanValidationError(
+            PlanIssue(
+                kind=IssueKind.AMBIGUOUS_LAYER,
+                message=str(exc),
+                step_index=step_index,
+                tool=tool_name,
+                params=params,
+                invalid_fields=("layer_id",),
+            )
+        ) from exc
+    except LayerMissing as exc:
+        raise PlanValidationError(
+            PlanIssue(
+                kind=IssueKind.TARGET_MISSING,
+                message=str(exc),
+                step_index=step_index,
+                tool=tool_name,
+                params=params,
+                invalid_fields=("layer_id",),
+            )
+        ) from exc
+
+    if tool_name in _IMAGE_ONLY_TOOLS and layer.kind is not LayerKind.IMAGE:
+        raise PlanValidationError(
+            PlanIssue(
+                kind=IssueKind.WRONG_LAYER_KIND,
+                message=f"图层「{layer.name}」不是图像图层，无法执行该操作",
+                step_index=step_index,
+                tool=tool_name,
+                params=params,
+                invalid_fields=("layer_id",),
+            )
+        )
+    if tool_name in _TEXT_ONLY_TOOLS and layer.kind is not LayerKind.TEXT:
+        raise PlanValidationError(
+            PlanIssue(
+                kind=IssueKind.WRONG_LAYER_KIND,
+                message=f"图层「{layer.name}」不是文字图层，无法修改文字",
+                step_index=step_index,
+                tool=tool_name,
+                params=params,
+                invalid_fields=("layer_id",),
+            )
+        )
+
+    # 确定性纠偏：唯一匹配的别名/后缀直接规范化为真实 ID，不再浪费一次模型调用
+    if layer.id != raw_layer_id:
+        return {**params, "layer_id": layer.id}
+    return params
+
+
+def validate(
+    raw: list[dict],
+    *,
+    document: LayerDocument | None = None,
+    goal: str = "",
+) -> list[dict]:
     checked: list[dict] = []
-    for step in raw:
-        spec = spec_of(step["tool"])
-        params = tool_service.validate(spec.name, step.get("params") or {})
+    dynamic_layers = False
+    for index, step in enumerate(raw):
+        tool_name = step["tool"]
+        raw_params = dict(step.get("params") or {})
+        try:
+            spec = spec_of(tool_name)
+        except UnknownTool as exc:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.UNKNOWN_TOOL,
+                    message=str(exc),
+                    step_index=index,
+                    tool=tool_name,
+                    params=raw_params,
+                )
+            ) from exc
+
+        try:
+            params = tool_service.validate(spec.name, raw_params)
+        except tool_service.InvalidParams as exc:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.INVALID_PARAMS,
+                    message=str(exc),
+                    step_index=index,
+                    tool=spec.name,
+                    params=raw_params,
+                    invalid_fields=exc.fields,
+                )
+            ) from exc
+
+        if document is not None and not dynamic_layers:
+            params = _validate_layer(spec.name, params, document, goal, index)
+
+        if spec.name in LAYER_CREATORS:
+            dynamic_layers = True
+
         checked.append({**step, "tool": spec.name, "params": params})
-    return assemble(checked)
+
+    try:
+        return assemble(checked)
+    except PlanError as exc:
+        raise PlanValidationError(
+            PlanIssue(kind=IssueKind.STRUCTURE, message=str(exc))
+        ) from exc
 
 
 def ready(steps: list[dict]) -> list[dict]:

@@ -13,7 +13,7 @@ from app.agent.llm import planner
 from app.config import get_settings
 from app.db import SessionFactory
 from app.edits.mask import to_luma
-from app.models import Asset
+from app.models import Asset, EditSession
 from app.providers import ProviderError, get_image_provider
 from app.tasks.tools import run_tool
 from tests.canvas import apply, error_of, layers, scene, select, settle
@@ -187,8 +187,10 @@ async def test_unregistered_tool_is_refused(signed_in: httpx.AsyncClient, fake_p
 
     turn = await send(signed_in, session_id, "把主体传送走")
 
+    assert turn["status"] == "failed"
     assert turn["steps"] == []
     assert "执行不了" in turn["reply"]
+    assert "执行不了" in (turn["error"] or "")
 
 
 async def test_illegal_params_are_refused(signed_in: httpx.AsyncClient, fake_planner):
@@ -197,8 +199,10 @@ async def test_illegal_params_are_refused(signed_in: httpx.AsyncClient, fake_pla
 
     turn = await send(signed_in, session_id, "随便来一张")
 
+    assert turn["status"] == "failed"
     assert turn["steps"] == []
     assert "执行不了" in turn["reply"]
+    assert "执行不了" in (turn["error"] or "")
 
 
 async def test_results_join_the_wall_without_switching_current(
@@ -434,13 +438,16 @@ async def test_cancel_drops_unstarted_steps(signed_in: httpx.AsyncClient, fake_p
     assert session["document"]["layers"][0]["transform"]["scale_x"] == 1
 
 
-async def test_failed_step_can_be_retried(signed_in: httpx.AsyncClient, sequence_planner):
-    sequence_planner(
-        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "不存在的层"}),
-        AIMessage(content="无法修正"),
-    )
+async def test_failed_step_can_be_retried(
+    signed_in: httpx.AsyncClient, fake_planner, monkeypatch
+):
+    async def unavailable(*args, **kwargs):
+        raise ProviderError("图像服务暂时不可用")
+
+    monkeypatch.setattr(get_image_provider(), "edit", unavailable)
+    fake_planner(tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "base"}))
     session_id = (await open_session(signed_in))["id"]
-    turn = await send(signed_in, session_id, "把不存在的层换成黑色")
+    turn = await send(signed_in, session_id, "把底图换成黑色")
 
     await run_tool({}, uuid.UUID(turn["steps"][0]["run_id"]))
     failed = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
@@ -484,7 +491,187 @@ async def test_memory_keeps_only_recent_turns(signed_in: httpx.AsyncClient, fake
     assert "第6条指令" in system
 
 
-async def test_replan_adds_split_layers_and_completes_after_confirm(
+async def test_plan_verify_normalizes_unique_layer_alias_without_extra_llm_call(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_call("flip_layer", {"direction": "horizontal", "layer_id": "主体层"}),
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+
+    turn = await send(signed_in, session_id, "把主体层水平翻转")
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    assert len(planner.calls) == 1
+    assert turn["status"] == "succeeded"
+    assert layers(after)["subject"]["transform"]["scale_x"] == -1
+    assert layers(after)["background"]["transform"]["scale_x"] == 1
+
+
+async def test_plan_repair_fixes_invalid_param_and_preserves_target(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_call("flip_layer", {"direction": "左右", "layer_id": "subject"}),
+        tool_call("flip_layer", {"direction": "horizontal", "layer_id": "subject"}),
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+
+    turn = await send(signed_in, session_id, "把主体左右翻转")
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    assert len(planner.calls) == 2
+    assert turn["status"] == "succeeded"
+    assert len(turn["steps"]) == 1
+    assert turn["steps"][0]["tool"] == "flip_layer"
+    assert layers(after)["subject"]["transform"]["scale_x"] == -1
+    assert layers(after)["background"]["transform"]["scale_x"] == 1
+
+
+@pytest.mark.parametrize(
+    "drifted_call",
+    [
+        tool_call("flip_layer", {"direction": "horizontal", "layer_id": "background"}),
+        tool_call("rotate_layer", {"angle": 90, "layer_id": "subject"}),
+    ],
+)
+async def test_plan_repair_blocks_param_drift_on_target_or_tool(
+    signed_in: httpx.AsyncClient, sequence_planner, drifted_call: AIMessage
+):
+    planner = sequence_planner(
+        tool_call("flip_layer", {"direction": "左右", "layer_id": "subject"}),
+        drifted_call,
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    before = await apply(signed_in, session_id, "split_layers")
+
+    turn = await send(signed_in, session_id, "把主体左右翻转")
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    assert len(planner.calls) == 2
+    assert turn["status"] == "failed"
+    assert turn["steps"] == []
+    assert "偏离" in (turn["error"] or "")
+    assert after["revision"] == before["revision"]
+    assert after["document"] == before["document"]
+
+
+async def test_plan_repair_refuses_unsupported_capability_with_zero_runs(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_call("flip_layer", {"direction": "diagonal", "layer_id": "subject"}),
+        AIMessage(content="目前只支持水平翻转和垂直翻转，不支持沿对角线翻转。"),
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    before = await apply(signed_in, session_id, "split_layers")
+
+    turn = await send(signed_in, session_id, "把主体沿对角线翻转")
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    assert len(planner.calls) == 2
+    assert turn["status"] == "succeeded"
+    assert turn["error"] is None
+    assert turn["steps"] == []
+    assert "水平翻转和垂直翻转" in turn["reply"]
+    assert after["revision"] == before["revision"]
+    assert after["document"] == before["document"]
+
+
+@pytest.mark.parametrize("model_layer_id", ["物体", "obj-1"])
+async def test_plan_verify_clarifies_ambiguous_duplicate_layer_name_and_guessed_id(
+    signed_in: httpx.AsyncClient, sequence_planner, model_layer_id: str
+):
+    planner = sequence_planner(
+        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": model_layer_id}),
+    )
+    session = await open_session(signed_in, image=scene())
+    session_id = session["id"]
+    base_asset_id = layers(session)["base"]["asset_id"]
+    # 在画布上放置两个同名图层「物体」
+    async with SessionFactory() as db:
+        record = await db.get(EditSession, uuid.UUID(session_id))
+        assert record is not None
+        doc = dict(record.document)
+        doc["layers"] = [
+            *doc["layers"],
+            {
+                "id": "obj-1",
+                "kind": "image",
+                "name": "物体",
+                "width": 100,
+                "height": 100,
+                "asset_id": base_asset_id,
+            },
+            {
+                "id": "obj-2",
+                "kind": "image",
+                "name": "物体",
+                "width": 100,
+                "height": 100,
+                "asset_id": base_asset_id,
+            },
+        ]
+        record.document = doc
+        await db.commit()
+
+    turn = await send(signed_in, session_id, "把物体改黑")
+    assert len(planner.calls) == 1
+    assert turn["steps"] == []
+    assert turn["error"] is None
+    assert "物体" in turn["reply"]
+    assert "obj-1" in turn["reply"]
+    assert "obj-2" in turn["reply"]
+
+    # 用户明确点出唯一 ID 时允许通过
+    explicit = sequence_planner(
+        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "obj-1"}),
+    )
+    explicit_turn = await send(signed_in, session_id, "把 obj-1 改黑")
+    assert len(explicit.calls) == 1
+    assert explicit_turn["status"] == "running"
+    assert [step["tool"] for step in explicit_turn["steps"]] == ["replace_region"]
+
+
+async def test_plan_repair_failure_marks_turn_failed_without_third_call(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_call("flip_layer", {"direction": "左右"}),
+        tool_call("flip_layer", {"direction": "斜着"}),
+    )
+    session_id = (await open_session(signed_in))["id"]
+
+    turn = await send(signed_in, session_id, "把底图左右翻转")
+
+    assert len(planner.calls) == 2
+    assert turn["status"] == "failed"
+    assert turn["steps"] == []
+    assert "执行不了" in (turn["error"] or "")
+
+
+async def test_plan_verify_allows_dynamic_layer_after_split_layers(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
+        ),
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+
+    turn = await send(signed_in, session_id, "先拆层，再把主体改黑")
+
+    assert len(planner.calls) == 1
+    assert turn["status"] == "queued"
+    assert [step["tool"] for step in turn["steps"]] == ["split_layers", "replace_region"]
+    assert all(step["run_id"] is None for step in turn["steps"])
+
+
+async def test_plan_repair_adds_missing_split_layers_before_dispatch(
     signed_in: httpx.AsyncClient, sequence_planner
 ):
     planner = sequence_planner(
@@ -498,7 +685,48 @@ async def test_replan_adds_split_layers_and_completes_after_confirm(
     session_id = before["id"]
     turn = await send(signed_in, session_id, "先把商品独立成层，再把商品改黑")
 
-    # 首版计划漏拆层，第一步失败后应补齐拆层并停在待确认状态，确认前画布不变
+    # 规划期内直接修出两步计划，未创建任何失败 ToolRun，确认前画布不变
+    assert len(planner.calls) == 2
+    assert turn["status"] == "queued"
+    assert [step["tool"] for step in turn["steps"]] == ["split_layers", "replace_region"]
+    assert [step["label"] for step in turn["steps"]] == [
+        "拆层",
+        "局部替换（subject：改成黑色）",
+    ]
+    assert all(step["run_id"] is None for step in turn["steps"])
+
+    confirmed = await signed_in.post(f"/api/sessions/{session_id}/messages/{turn['id']}/confirm")
+    assert confirmed.status_code == 200
+    after_split_turn = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+    await run_tool({}, uuid.UUID(after_split_turn["steps"][0]["run_id"]))
+    after_split = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    finished = await settle(signed_in, session_id)
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
+    assert finished["status"] == "succeeded"
+    assert layers(after)["subject"]["asset_id"] != layers(after_split)["subject"]["asset_id"]
+    assert layers(after)["background"] == layers(after_split)["background"]
+
+
+async def test_replan_adds_split_layers_and_completes_after_confirm(
+    signed_in: httpx.AsyncClient, sequence_planner
+):
+    planner = sequence_planner(
+        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
+        ),
+    )
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+    # 规划时 subject 存在，顺利通过规划校验；执行前用户撤销拆层模拟运行时画布漂移
+    turn = await send(signed_in, session_id, "把主体改黑")
+    undone = await signed_in.post(f"/api/sessions/{session_id}/undo")
+    assert undone.status_code == 200
+    before = undone.json()
+
     await run_tool({}, uuid.UUID(turn["steps"][0]["run_id"]))
     pending = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
     during = (await signed_in.get(f"/api/sessions/{session_id}")).json()
@@ -514,7 +742,6 @@ async def test_replan_adds_split_layers_and_completes_after_confirm(
     assert during["revision"] == before["revision"]
     assert during["document"] == before["document"]
 
-    # 确认后依次执行拆层与主体改黑，背景层不被 replace_region 改动
     confirmed = await signed_in.post(
         f"/api/sessions/{session_id}/messages/{pending['id']}/confirm"
     )
@@ -533,37 +760,26 @@ async def test_replan_adds_split_layers_and_completes_after_confirm(
 
 
 @pytest.mark.parametrize(
-    ("goal", "first_layer", "revised_msg", "reason"),
+    ("revised_msg", "reason"),
     [
-        (
-            "把不存在的层换成黑色",
-            "不存在的层",
-            tool_call("flip_layer", {"direction": "horizontal"}),
-            "偏离",
-        ),
-        (
-            "把标题层改黑",
-            "标题层",
-            tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "base"}),
-            "具体的图层名",
-        ),
+        (tool_call("flip_layer", {"direction": "horizontal"}), "偏离"),
+        (tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "base"}), "具体的图层名"),
     ],
 )
 async def test_replan_rejects_intent_drift_and_ungrounded_layer_swap(
     signed_in: httpx.AsyncClient,
     sequence_planner,
-    goal: str,
-    first_layer: str,
     revised_msg: AIMessage,
     reason: str,
 ):
     planner = sequence_planner(
-        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": first_layer}),
+        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
         revised_msg,
     )
-    before = await open_session(signed_in, image=scene())
-    session_id = before["id"]
-    await send(signed_in, session_id, goal)
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+    await send(signed_in, session_id, "把主体改成黑色")
+    before = (await signed_in.post(f"/api/sessions/{session_id}/undo")).json()
 
     finished = await settle(signed_in, session_id)
     after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
@@ -605,19 +821,41 @@ async def test_sync_canvas_tool_missing_layer_triggers_replan_end_to_end(
     signed_in: httpx.AsyncClient, sequence_planner
 ):
     planner = sequence_planner(
-        tool_call("flip_layer", {"direction": "horizontal", "layer_id": "主体层"}),
-        tool_call("flip_layer", {"direction": "horizontal", "layer_id": "subject"}),
+        tool_calls(
+            ("flip_layer", {"direction": "horizontal", "layer_id": "subject"}),
+            ("rotate_layer", {"angle": 10, "layer_id": "subject"}),
+        ),
+        tool_calls(
+            ("split_layers", {}),
+            ("flip_layer", {"direction": "horizontal", "layer_id": "subject"}),
+            ("rotate_layer", {"angle": 10, "layer_id": "subject"}),
+        ),
     )
     session_id = (await open_session(signed_in, image=scene()))["id"]
     await apply(signed_in, session_id, "split_layers")
+    turn = await send(signed_in, session_id, "把主体水平翻转再转10度")
+    assert turn["status"] == "queued"
 
-    turn = await send(signed_in, session_id, "把主体层水平翻转")
+    # 确认前撤销拆层，同步 flip_layer 执行时缺层并触发运行时重规划
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
+    replanned = (
+        await signed_in.post(f"/api/sessions/{session_id}/messages/{turn['id']}/confirm")
+    ).json()
+    assert len(planner.calls) == 2
+    assert replanned["status"] == "queued"
+    assert [step["tool"] for step in replanned["steps"]] == [
+        "split_layers",
+        "flip_layer",
+        "rotate_layer",
+    ]
+
+    await signed_in.post(f"/api/sessions/{session_id}/messages/{replanned['id']}/confirm")
+    finished = await settle(signed_in, session_id)
     after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
 
-    assert len(planner.calls) == 2
-    assert turn["status"] == "succeeded"
-    assert [step["tool"] for step in turn["steps"]] == ["flip_layer"]
+    assert finished["status"] == "succeeded"
     assert layers(after)["subject"]["transform"]["scale_x"] == -1
+    assert layers(after)["subject"]["transform"]["rotation"] == 10
     assert layers(after)["background"]["transform"]["scale_x"] == 1
 
 
@@ -630,7 +868,9 @@ async def test_replan_is_attempted_only_once(signed_in: httpx.AsyncClient, seque
         ),
     )
     session_id = (await open_session(signed_in, image=scene()))["id"]
-    turn = await send(signed_in, session_id, "先把主体拆出来再改黑")
+    await apply(signed_in, session_id, "split_layers")
+    turn = await send(signed_in, session_id, "把主体改黑")
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
     await run_tool({}, uuid.UUID(turn["steps"][0]["run_id"]))
 
     pending = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
@@ -655,19 +895,28 @@ async def test_replan_replaces_first_failed_and_second_pending_step(
 ):
     sequence_planner(
         tool_calls(
-            ("replace_region", {"prompt": "改成黑色", "layer_id": "底图层"}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
             ("rotate_layer", {"angle": 10}),
         ),
-        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "base"}),
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
+        ),
     )
-    session_id = (await open_session(signed_in))["id"]
-    turn = await send(signed_in, session_id, "把底图层改黑再旋转")
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+    turn = await send(signed_in, session_id, "把主体改黑再旋转")
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
     await signed_in.post(f"/api/sessions/{session_id}/messages/{turn['id']}/confirm")
+
+    pending = await settle(signed_in, session_id)
+    assert pending["status"] == "queued"
+    await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
 
     finished = await settle(signed_in, session_id)
     assert finished["status"] == "succeeded"
-    assert [step["tool"] for step in finished["steps"]] == ["replace_region"]
-    assert [step["status"] for step in finished["steps"]] == ["succeeded"]
+    assert [step["tool"] for step in finished["steps"]] == ["split_layers", "replace_region"]
+    assert [step["status"] for step in finished["steps"]] == ["succeeded", "succeeded"]
 
 
 async def test_replan_supersedes_replaced_pending_steps_and_preserves_succeeded(
@@ -675,20 +924,42 @@ async def test_replan_supersedes_replaced_pending_steps_and_preserves_succeeded(
 ):
     sequence_planner(
         tool_calls(
-            ("flip_layer", {"direction": "horizontal"}),
-            ("replace_region", {"prompt": "改成黑色", "layer_id": "底图层"}),
+            ("generate_image", PROMPT),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
             ("rotate_layer", {"angle": 10}),
         ),
-        tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "base"}),
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
+        ),
     )
-    session_id = (await open_session(signed_in))["id"]
-    turn = await send(signed_in, session_id, "先翻转，再把底图层改黑，最后旋转")
-    await signed_in.post(f"/api/sessions/{session_id}/messages/{turn['id']}/confirm")
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    await apply(signed_in, session_id, "split_layers")
+    turn = await send(signed_in, session_id, "先生成参考图，再把主体改黑，最后旋转")
+    started = (
+        await signed_in.post(f"/api/sessions/{session_id}/messages/{turn['id']}/confirm")
+    ).json()
 
+    # 第一步成功（会写入一条历史记录），随后撤销两步退回拆层前以触发第二步运行时重规划
+    await run_tool({}, uuid.UUID(started["steps"][0]["run_id"]))
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
+    pending = await settle(signed_in, session_id)
+    assert pending["status"] == "queued"
+
+    await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
     finished = await settle(signed_in, session_id)
     assert finished["status"] == "succeeded"
-    assert [step["tool"] for step in finished["steps"]] == ["flip_layer", "replace_region"]
-    assert [step["status"] for step in finished["steps"]] == ["succeeded", "succeeded"]
+    assert [step["tool"] for step in finished["steps"]] == [
+        "generate_image",
+        "split_layers",
+        "replace_region",
+    ]
+    assert [step["status"] for step in finished["steps"]] == [
+        "succeeded",
+        "succeeded",
+        "succeeded",
+    ]
 
 
 async def test_replan_preserves_pinned_mask_after_selection_cleared(
@@ -702,38 +973,51 @@ async def test_replan_preserves_pinned_mask_after_selection_cleared(
 
     monkeypatch.setattr(get_image_provider(), "edit", solid_red)
     sequence_planner(
-        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "底图层"}),
-        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "base"}),
+        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "subject"}),
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成红色", "layer_id": "subject"}),
+        ),
     )
-    before = await open_session(signed_in, image=scene())
-    session_id = before["id"]
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    before_split = await apply(signed_in, session_id, "split_layers")
     selected = await select(
         signed_in,
         session_id,
-        before["revision"],
+        before_split["revision"],
         strokes=[[{"x": 0.48, "y": 0.48}, {"x": 0.52, "y": 0.52}]],
         radius=0.05,
     )
-    await send(signed_in, session_id, "把选中区域改成红色")
+    turn = await send(signed_in, session_id, "把选中区域改成红色")
 
-    # 模拟重规划前当前选区已被清除，修正步骤仍必须沿用原遮罩
+    # 清除当前选区并撤销拆层：重规划补齐 split_layers 后，replace_region 仍必须沿用原遮罩
     cleared = await signed_in.delete(f"/api/sessions/{session_id}/selection")
     assert cleared.status_code == 204
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
+
+    await run_tool({}, uuid.UUID(turn["steps"][0]["run_id"]))
+    pending = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+    assert pending["status"] == "queued"
+    await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
+
+    after_split_turn = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+    await run_tool({}, uuid.UUID(after_split_turn["steps"][0]["run_id"]))
+    after_split = (await signed_in.get(f"/api/sessions/{session_id}")).json()
 
     finished = await settle(signed_in, session_id)
     after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
     assert finished["status"] == "succeeded"
-    assert [step["tool"] for step in finished["steps"]] == ["replace_region"]
+    assert [step["tool"] for step in finished["steps"]] == ["split_layers", "replace_region"]
 
-    before_img = await _load_image(layers(before)["base"]["asset_id"])
-    after_img = await _load_image(layers(after)["base"]["asset_id"])
+    subject_before = await _load_image(layers(after_split)["subject"]["asset_id"])
+    subject_after = await _load_image(layers(after)["subject"]["asset_id"])
     async with SessionFactory() as db:
         mask_asset = await db.get(Asset, uuid.UUID(selected["mask"]["id"]))
         assert mask_asset is not None
-        mask_luma = to_luma(await storage.get(mask_asset.storage_key), before_img.size)
+        mask_luma = to_luma(await storage.get(mask_asset.storage_key), subject_before.size)
 
-    before_px = list(before_img.get_flattened_data())
-    after_px = list(after_img.get_flattened_data())
+    before_px = list(subject_before.get_flattened_data())
+    after_px = list(subject_after.get_flattened_data())
     mask_px = list(mask_luma.filter(ImageFilter.GaussianBlur(1.2)).get_flattened_data())
     outside_changed = sum(
         1 for m, b, a in zip(mask_px, before_px, after_px, strict=True) if m == 0 and b != a
@@ -743,7 +1027,6 @@ async def test_replan_preserves_pinned_mask_after_selection_cleared(
     )
     assert outside_changed == 0
     assert inside_changed > 0
-    assert after_img.getpixel((0, 0)) == before_img.getpixel((0, 0))
 
 
 async def test_replan_stops_when_pinned_mask_expires_after_resize(
@@ -783,33 +1066,45 @@ async def test_replan_stops_when_pinned_mask_asset_is_missing(
     signed_in: httpx.AsyncClient, sequence_planner
 ):
     planner = sequence_planner(
-        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "底图层"}),
-        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "base"}),
+        tool_call("replace_region", {"prompt": "改成红色", "layer_id": "subject"}),
+        tool_calls(
+            ("split_layers", {}),
+            ("replace_region", {"prompt": "改成红色", "layer_id": "subject"}),
+        ),
     )
-    before = await open_session(signed_in, image=scene())
-    session_id = before["id"]
+    session_id = (await open_session(signed_in, image=scene()))["id"]
+    before_split = await apply(signed_in, session_id, "split_layers")
     selected = await select(
         signed_in,
         session_id,
-        before["revision"],
+        before_split["revision"],
         strokes=[[{"x": 0.48, "y": 0.48}, {"x": 0.52, "y": 0.52}]],
         radius=0.05,
     )
     turn = await send(signed_in, session_id, "把选中区域改成红色")
+    await signed_in.post(f"/api/sessions/{session_id}/undo")
 
     # 第一步因缺层失败并触发重规划，修正步骤继承了原遮罩
     await run_tool({}, uuid.UUID(turn["steps"][0]["run_id"]))
+    pending = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+    assert pending["status"] == "queued"
+
     # 在修正步骤真正执行前删除遮罩素材：绝不能静默退化成整层编辑
     async with SessionFactory() as db:
         await db.execute(delete(Asset).where(Asset.id == uuid.UUID(selected["mask"]["id"])))
         await db.commit()
 
+    await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
+    after_split_turn = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+    await run_tool({}, uuid.UUID(after_split_turn["steps"][0]["run_id"]))
+    after_split = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+
     finished = await settle(signed_in, session_id)
     after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
-    failed = finished["steps"][0]
+    failed = next(step for step in finished["steps"] if step["tool"] == "replace_region")
 
     assert len(planner.calls) == 2
     assert finished["status"] == "failed"
     assert "选区失效" in await error_of(signed_in, failed["run_id"])
-    assert after["revision"] == before["revision"]
-    assert after["document"] == before["document"]
+    assert after["revision"] == after_split["revision"]
+    assert after["document"] == after_split["document"]

@@ -107,10 +107,16 @@ async def respond(session: AsyncSession, record: EditSession, goal: str) -> Agen
     reply, steps, error = "", [], None
 
     try:
-        reply, steps = await agent.run(
-            goal, await describe(session, record), await memory_of(session, record)
+        document = LayerDocument.model_validate(record.document)
+        result = await agent.run(
+            goal,
+            await describe(session, record),
+            await memory_of(session, record),
+            document=document,
         )
-        steps = await _pin_selection(session, record, steps)
+        reply, steps, error = result.reply, result.plan, result.error
+        if steps:
+            steps = await _pin_selection(session, record, steps)
     except agent.PlannerUnavailable as exc:
         error = str(exc)
     except Exception:

@@ -55,6 +55,10 @@ class LayerMissing(Exception):
     """指定图层不存在，或画布上没有可操作的图像层。"""
 
 
+class AmbiguousLayer(Exception):
+    """同名图层存在歧义，无法唯一确定用户指代的目标。"""
+
+
 def resolve_layer(document: LayerDocument, layer_id: str | None) -> Layer:
     """按 id 取图层，找不到时按图层名兜底，Agent 可以直接说「物体2」。
 
@@ -74,6 +78,52 @@ def resolve_layer(document: LayerDocument, layer_id: str | None) -> Layer:
         if layer.kind is LayerKind.IMAGE and layer.visible:
             return layer
     raise LayerMissing("没有可操作的图层")
+
+
+def _guard_unique_name(document: LayerDocument, target: Layer, goal: str) -> Layer:
+    same_name = [layer for layer in document.layers if layer.name == target.name]
+    if len(same_name) > 1 and target.id not in goal:
+        ids = "、".join(layer.id for layer in same_name)
+        raise AmbiguousLayer(
+            f"画布上有多个名为「{target.name}」的图层（{ids}），请说明具体要修改哪一层"
+        )
+    return target
+
+
+def resolve_unique_layer(document: LayerDocument, layer_id: str, *, goal: str = "") -> Layer:
+    """Agent 规划期严格解析图层：支持确定性去后缀/大小写归一化，拒绝同名指代歧义。"""
+    wanted = layer_id.strip().strip("「」“”\"'")
+    if not wanted:
+        raise LayerMissing("没有可操作的图层")
+
+    for layer in document.layers:
+        if layer.id == wanted:
+            return _guard_unique_name(document, layer, goal)
+
+    exact_name = [layer for layer in document.layers if layer.name == wanted]
+    if len(exact_name) > 1:
+        ids = "、".join(layer.id for layer in exact_name)
+        raise AmbiguousLayer(
+            f"画布上有多个名为「{wanted}」的图层（{ids}），请说明具体要修改哪一层"
+        )
+    if len(exact_name) == 1:
+        return exact_name[0]
+
+    candidates = {wanted.removesuffix(suffix).strip().lower() for suffix in ("", "层", "图层")} - {
+        ""
+    }
+    matches = [
+        layer
+        for layer in document.layers
+        if layer.id.lower() in candidates or layer.name.lower() in candidates
+    ]
+    if len(matches) > 1:
+        names = "、".join(f"{layer.id}（{layer.name}）" for layer in matches)
+        raise AmbiguousLayer(f"「{layer_id}」匹配到多个图层（{names}），请说明具体要修改哪一层")
+    if len(matches) == 1:
+        return _guard_unique_name(document, matches[0], goal)
+
+    raise LayerMissing(f"图层不存在：{layer_id}")
 
 
 def document_of(asset: Asset) -> LayerDocument:

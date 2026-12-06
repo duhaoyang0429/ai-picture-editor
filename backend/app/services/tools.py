@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 
 
 class InvalidParams(Exception):
-    pass
+    def __init__(self, message: str, *, fields: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.fields = fields
 
 
 def validate(tool: str, params: dict) -> dict:
@@ -28,7 +30,10 @@ def validate(tool: str, params: dict) -> dict:
     try:
         return spec.params.model_validate(params).model_dump(mode="json")
     except ValidationError as exc:
-        raise InvalidParams(_first_error(exc)) from exc
+        fields = tuple(
+            dict.fromkeys(str(err["loc"][0]) for err in exc.errors() if err.get("loc"))
+        )
+        raise InvalidParams(_first_error(exc), fields=fields) from exc
 
 
 async def create_run(
