@@ -7,7 +7,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app import agent
 from app.agent import plan as plan_mod
-from app.edits.split import already_split
+from app.agent import reflection
 from app.layers import Layer, LayerDocument, LayerKind
 from app.models import AgentRun, EditSession, ToolRun
 from app.models.tool_run import RunStatus
@@ -20,9 +20,6 @@ logger = logging.getLogger(__name__)
 # 只带最近几轮：画布文档才是真正的长期状态，对话记忆只负责消解指代
 _MEMORY_TURNS = 5
 _MEMORY_CHARS = 120
-# 默认停止，只有明确可由计划修复的失败类别才允许触发重规划
-_REPLAN_KINDS = {FailureKind.TARGET_MISSING}
-_LAYER_CREATORS = {"split_layers", "promote_object_to_layer"}
 
 
 class TurnNotFound(Exception):
@@ -278,58 +275,6 @@ async def turns_of(session: AsyncSession, record: EditSession, limit: int = 50) 
     return list(result)
 
 
-def _unique_layer_match(reference: str, document: LayerDocument) -> Layer | None:
-    """仅当失败参数本身经去后缀/大小写归一化后在画布上唯一匹配某个图层时返回它。"""
-    raw = reference.strip().strip("「」“”\"'")
-    if not raw:
-        return None
-    candidates = {raw.removesuffix(suffix).strip().lower() for suffix in ("", "层", "图层")} - {""}
-    matches = [
-        layer
-        for layer in document.layers
-        if layer.id.lower() in candidates or layer.name.lower() in candidates
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _reject_replan(
-    failed: dict,
-    revised: list[dict],
-    remaining: list[str],
-    document: LayerDocument,
-) -> str | None:
-    """校验重规划是否守住原目标：拒绝换无关工具，也禁止无依据偷换目标图层。"""
-    repaired_index = next(
-        (idx for idx, step in enumerate(revised) if step["tool"] == failed["tool"]),
-        None,
-    )
-    if repaired_index is None:
-        return "修正方案偏离了原编辑目标，已停止执行。"
-
-    prefix = revised[:repaired_index]
-    repaired = revised[repaired_index]
-    tail = revised[repaired_index + 1 :]
-
-    if any(step["tool"] not in _LAYER_CREATORS for step in prefix):
-        return "修正方案偏离了原编辑目标，已停止执行。"
-    if any(step["tool"] == "split_layers" for step in prefix) and already_split(document):
-        return "当前画布已拆层，无法确定这一步要修改的图层，请告诉我具体的图层名。"
-    if len(tail) > len(remaining) or any(step["tool"] not in remaining for step in tail):
-        return "修正方案包含了与原计划无关的操作，已停止执行。"
-
-    if not prefix:
-        old_layer = (failed["params"].get("layer_id") or "").strip()
-        new_layer = (repaired["params"].get("layer_id") or "").strip()
-        if old_layer:
-            matched = _unique_layer_match(old_layer, document)
-            if matched is None or not new_layer:
-                return "无法确定这一步要修改的图层，请告诉我具体的图层名。"
-            if new_layer.lower() not in {matched.id.lower(), matched.name.lower()}:
-                return "修正方案偏离了原来的目标图层，已停止执行。"
-            repaired["params"] = {**repaired["params"], "layer_id": matched.id}
-    return None
-
-
 async def _stop_on_failure(
     session: AsyncSession,
     turn: AgentRun,
@@ -358,7 +303,7 @@ async def _reflect(
 ) -> bool:
     """失败后仅对明确可恢复的错误自动重规划一次；返回是否已接管本次推进。"""
     error = run.error or "执行失败，请重试"
-    if any(step.get("replanned") for step in steps) or failure_kind not in _REPLAN_KINDS:
+    if any(step.get("replanned") for step in steps) or failure_kind not in reflection.REPLAN_KINDS:
         return await _stop_on_failure(session, turn, steps, error)
 
     failed = next((step for step in steps if step.get("run_id") == str(run.id)), None)
@@ -388,7 +333,7 @@ async def _reflect(
         return await _stop_on_failure(session, turn, steps, error, reply=reply)
 
     document = LayerDocument.model_validate(record.document)
-    rejection = _reject_replan(failed, revised, remaining, document)
+    rejection = reflection.check_runtime_replan(failed, revised, remaining, document)
     if rejection is not None:
         return await _stop_on_failure(
             session, turn, steps, f"{error}。{rejection}", reply=rejection
