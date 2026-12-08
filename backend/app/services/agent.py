@@ -71,8 +71,8 @@ def _layer_name(layer: Layer) -> str:
 
 async def memory_of(
     session: AsyncSession, record: EditSession, limit: int = _MEMORY_TURNS
-) -> str:
-    """最近几轮对话，用来理解“刚才那个”“再”之类的指代；更早的不带。"""
+) -> list[tuple[str, str]]:
+    """最近几轮对话（user, assistant），用来理解“刚才那个”“再”之类的指代；更早的不带。"""
     result = await session.scalars(
         select(AgentRun)
         .where(AgentRun.session_id == record.id)
@@ -81,16 +81,15 @@ async def memory_of(
     )
     turns = list(reversed(list(result)))
     if not turns:
-        return ""
+        return []
 
-    lines: list[str] = []
+    history: list[tuple[str, str]] = []
     for turn in turns:
-        lines.append(f"用户：{_clip(turn.goal)}")
         reply = _clip(turn.reply) if turn.reply else "（无回复）"
         if turn.status is RunStatus.FAILED:
             reply += "（执行失败）"
-        lines.append(f"助手：{reply}")
-    return "\n".join(lines)
+        history.append((_clip(turn.goal), reply))
+    return history
 
 
 def _clip(text: str, limit: int = _MEMORY_CHARS) -> str:
