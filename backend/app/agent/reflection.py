@@ -5,6 +5,7 @@ import json
 from app.agent.plan import LAYER_CREATORS, IssueKind, PlanIssue
 from app.edits.split import already_split
 from app.layers import AmbiguousLayer, Layer, LayerDocument, LayerMissing, resolve_unique_layer
+from app.prompts import PLANNER_REPAIR, PLANNER_REVISE
 from app.tools import spec_of
 from app.tools.context import FailureKind
 
@@ -14,17 +15,11 @@ REPLAN_KINDS = frozenset({FailureKind.TARGET_MISSING})
 
 def repair_notice(goal: str, issue: PlanIssue) -> str:
     """构造规划期一次自修正的提示词。"""
-    return (
-        "你刚才给出的计划未通过服务端校验，请根据用户原话与校验错误修正一次。\n"
-        f"原目标：{goal}\n"
-        f"出错的工具：{issue.tool or '未知'}\n"
-        f"出错的参数：{json.dumps(issue.params, ensure_ascii=False)}\n"
-        f"校验错误：{issue.message}\n"
-        "规则：\n"
-        "- 只修正出错的部分，保持原工具与未出错的参数（如目标图层、编辑要求）不变；\n"
-        "- 若只是缺少前置拆层/提层步骤，可补齐后再执行原工具；\n"
-        "- 不要把不存在的图层擅自改到其他层，也不要换成无关工具；\n"
-        "- 若用户要求超出工具支持的能力范围或无法确定目标图层，不要调用工具，只用一句话向用户说明。"
+    return PLANNER_REPAIR.render(
+        goal=goal,
+        tool=issue.tool or "未知",
+        params_json=json.dumps(issue.params, ensure_ascii=False),
+        error=issue.message,
     )
 
 
@@ -98,16 +93,12 @@ def revise_notice(goal: str, failed: dict, error: str, remaining: list[str]) -> 
     visible_params = {
         key: value for key, value in (failed.get("params") or {}).items() if key not in hidden
     }
-    return (
-        "上一版计划执行失败，请只给出修正后的剩余步骤。\n"
-        f"原目标：{goal}\n"
-        f"失败的工具：{failed['tool']}\n"
-        f"失败的参数：{json.dumps(visible_params, ensure_ascii=False)}\n"
-        f"失败原因：{error}\n"
-        f"尚未执行的工具：{'、'.join(remaining) or '无'}\n"
-        "规则：保留原编辑目标，不要擅自换成无关工具，也不要把不存在的图层擅自改到其他层；"
-        "只有在需要补齐前置拆层/提层步骤、或修正明确图层名拼写时才调用工具；"
-        "已经成功的步骤不要重复；无法确定目标图层或无法修正时不要调用工具，只用一句话说明。"
+    return PLANNER_REVISE.render(
+        goal=goal,
+        tool=failed["tool"],
+        params_json=json.dumps(visible_params, ensure_ascii=False),
+        error=error,
+        remaining="、".join(remaining) or "无",
     )
 
 

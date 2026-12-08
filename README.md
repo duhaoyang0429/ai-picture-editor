@@ -117,6 +117,7 @@ uv run pytest
 在原教学项目基础上做了以下改动：
 
 - **Agent 消息分层与上下文记忆**：`SystemMessage` 保持纯静态以稳定命中前缀缓存并隔离系统指令；最近 5 轮问答作为独立多轮 `HumanMessage`/`AIMessage` 注入（每条截断 120 字、失败轮次标注）；每轮动态画布摘要以 `<canvas_state>` 标签隔离并转义后置于尾部 `HumanMessage`，画布文档仍是长期状态来源。
+- **Prompt 集中版本管理与 Agent Golden Eval**：将规划层与图像模型提示词统一收口到 `app/prompts/`，自动计算内容指纹（`version@sha256[:8]`）；新增 `app/eval/agent.py` 与 26 条 Golden 评测集，覆盖工具路由、选区×图层、复合多步、记忆指代、拒答边界与提示词注入防御，支持保存报告与 `--baseline` 回归对比。
 - **失败后自动重规划**：工具执行失败时，把错误信息和剩余步骤回灌模型，重新规划一次并再次校验；每轮最多重试一次，被替换的失败步骤不再影响整轮状态。配套 2 个测试。
 - **Alembic 编码修复**：`alembic.ini` 改为纯 ASCII 注释，避免中文 Windows 下 GBK 解码失败。
 - **学习导航脚本**：`scripts/study.*` 按主题在编辑器中定位到对应文件与行。
@@ -131,10 +132,11 @@ backend/
     routers/     HTTP 入口（auth / assets / sessions / runs / events …）
     services/    业务逻辑（agent / tools / runs / sessions / assets）
     agent/       LangGraph 规划与校验
+    prompts/     集中式 Prompt 注册表与版本指纹
     tools/       工具注册表与实现
     tasks/       worker 任务
     models/      SQLAlchemy 模型
-    eval/        像素级评测
+    eval/        像素级评测与 Agent 规划层 Golden Eval
   migrations/    Alembic 迁移
   tests/         pytest
 frontend/

@@ -5,6 +5,7 @@ from app.edits.split import already_split
 from app.layers import BACKGROUND_LAYER_ID, LayerDocument, LayerKind
 from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import ToolRun
+from app.prompts import IMAGE_REPLACE_BACKGROUND
 from app.providers import EditRequest, get_image_provider
 from app.ratios import Ratio, cover_size
 from app.services import assets, runs
@@ -67,7 +68,7 @@ async def replace_background_exec(session: AsyncSession, run: ToolRun) -> dict:
     await runs.report(session, run, 30, "生成新背景")
     images = await get_image_provider().edit(
         EditRequest(
-            prompt=f"只替换背景，保持主体、光线和边缘不变。新背景：{run.params['prompt']}",
+            prompt=IMAGE_REPLACE_BACKGROUND.render(prompt=run.params["prompt"]),
             image=source,
             count=run.params["count"],
             negative_prompt=run.params.get("negative_prompt"),

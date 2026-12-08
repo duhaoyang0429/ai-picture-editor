@@ -6,6 +6,7 @@ import httpx
 from PIL import Image
 
 from app.config import get_settings
+from app.prompts import IMAGE_UPSCALE
 from app.providers.base import (
     EditRequest,
     GenerateRequest,
@@ -78,7 +79,7 @@ class DashScopeImageProvider(ImageProvider):
         width, height = _scaled_size(source.width, source.height, scale)
         results = await self.edit(
             EditRequest(
-                prompt="提高清晰度，保持主体、构图和颜色不变，不要添加新元素。",
+                prompt=IMAGE_UPSCALE.template,
                 image=image,
                 width=width,
                 height=height,

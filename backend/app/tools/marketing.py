@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.edits.pixels import letterbox, resize_to
 from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import ToolRun
+from app.prompts import MARKETING_PROMPTS
 from app.providers import EditRequest, get_image_provider
 from app.ratios import DELIVERY_RATIOS, Ratio, size_of
 from app.services import assets, runs
@@ -18,25 +19,6 @@ class MarketingKind(enum.StrEnum):
     SCENE = "scene"
     MODEL = "model"
     POSTER = "poster"
-
-
-_PROMPTS = {
-    MarketingKind.PRODUCT: (
-        "把商品放在纯白背景上，居中构图，柔和顶光，边缘干净，"
-        "保留商品原有材质与颜色，输出电商主图。"
-    ),
-    MarketingKind.SCENE: (
-        "把商品放到真实生活场景中，侧逆光、浅景深，氛围自然，"
-        "保留商品原有材质与颜色。"
-    ),
-    MarketingKind.MODEL: (
-        "生成模特手持或佩戴该商品的半身展示图，简洁室内背景、自然光，"
-        "商品细节清晰可辨。"
-    ),
-    MarketingKind.POSTER: (
-        "做一张促销海报，突出商品，右侧或下方留出文字区，构图干净有冲击力。"
-    ),
-}
 
 
 class GenerateMarketingIn(BaseModel):
@@ -84,7 +66,7 @@ async def _progress(session: AsyncSession, run: ToolRun, progress: int, stage: s
 
 
 def _prompt_of(kind: MarketingKind, caption: str | None) -> str:
-    text = _PROMPTS[kind]
+    text = MARKETING_PROMPTS[kind.value].template
     extra = (caption or "").strip()
     return f"{text} 文案：{extra}" if extra else text
 

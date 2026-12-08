@@ -13,6 +13,7 @@ from app.edits.pixels import adjust, encode, letterbox, remove_background
 from app.models import Asset, ToolRun
 from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import RunStatus
+from app.prompts import IMAGE_REPLACE_BACKGROUND
 from app.providers import EditRequest, get_image_provider
 from app.ratios import DELIVERY_RATIOS, Ratio, cover_size, size_of
 from app.schemas.asset import AssetOut
@@ -58,7 +59,7 @@ async def apply_op(data: bytes, operation: BatchOpIn) -> list[bytes]:
         parsed = ReplaceBackgroundIn.model_validate(operation.params)
         return await get_image_provider().edit(
             EditRequest(
-                prompt=f"只替换背景，保持主体、光线和边缘不变。新背景：{parsed.prompt}",
+                prompt=IMAGE_REPLACE_BACKGROUND.render(prompt=parsed.prompt),
                 image=data,
                 count=1,
                 negative_prompt=parsed.negative_prompt,

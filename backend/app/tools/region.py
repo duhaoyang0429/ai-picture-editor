@@ -6,6 +6,12 @@ from app.edits.split import EmptyCut, alpha_mask
 from app.layers import Layer, LayerDocument
 from app.models.asset import AssetKind
 from app.models.tool_run import ToolRun
+from app.prompts import (
+    IMAGE_ERASE_SCOPED,
+    IMAGE_ERASE_WHOLE,
+    IMAGE_REPLACE_REGION_SCOPED,
+    IMAGE_REPLACE_REGION_WHOLE,
+)
 from app.providers import EditRequest, get_image_provider
 from app.services import runs, selections
 from app.tools.base import HIDDEN_MASK, LayerRef, MaskRef, ToolSpec
@@ -76,8 +82,8 @@ async def erase_region_exec(session: AsyncSession, run: ToolRun) -> dict:
     return await _edit_region(
         session,
         run,
-        scoped=asked or "移除选中物体，用周围背景自然填补，不要改变选区以外的画面。",
-        whole=asked or "移除画面中的物体，用周围背景自然填补。",
+        scoped=asked or IMAGE_ERASE_SCOPED.template,
+        whole=asked or IMAGE_ERASE_WHOLE.template,
     )
 
 
@@ -86,8 +92,8 @@ async def replace_region_exec(session: AsyncSession, run: ToolRun) -> dict:
     return await _edit_region(
         session,
         run,
-        scoped=f"只改选中区域：{what}。选区外的主体、光线和背景必须保持原样。",
-        whole=f"{what}。保持构图、透视与画幅不变，透明区域仍然透明。",
+        scoped=IMAGE_REPLACE_REGION_SCOPED.render(prompt=what),
+        whole=IMAGE_REPLACE_REGION_WHOLE.render(prompt=what),
     )
 
 

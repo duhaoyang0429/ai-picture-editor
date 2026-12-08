@@ -27,16 +27,14 @@ from app.edits.split import (
 from app.layers import BACKGROUND_LAYER_ID, LayerKind
 from app.models.asset import Asset, AssetKind, AssetSource
 from app.models.tool_run import ToolRun
+from app.prompts import IMAGE_RECONSTRUCT_HOLE
 from app.providers import EditRequest, get_image_provider
 from app.services import assets, runs, selections
 from app.tools.base import HIDDEN_MASK, MaskRef, ToolSpec
 from app.tools.context import UserActionRequired, document_of, flatten_session, require_session
 from app.tools.target import require_selection
 
-_RECONSTRUCT = (
-    "画面中已有一块被修补过的区域。只把这块修补处修得和周围景物衔接自然，"
-    "不要新增人物、动物或物体，也不要改变未修补的部分。"
-)
+_RECONSTRUCT = IMAGE_RECONSTRUCT_HOLE.template
 
 
 class SplitLayersIn(BaseModel):
