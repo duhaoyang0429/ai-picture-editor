@@ -220,7 +220,8 @@ def test_eval_agent_cli_handles_missing_dataset(tmp_path: Path, capsys):
 
 
 def test_few_shot_examples_match_tool_schemas_and_do_not_leak_eval_cases():
-    assert PLANNER_SYSTEM.version == "1.2.0"
+    assert PLANNER_SYSTEM.version == "1.3.0"
+    assert "一次性规划器" in PLANNER_SYSTEM.template
     assert "参考示例" in PLANNER_SYSTEM.template
     assert len(PLANNER_FEW_SHOTS) >= 4
 

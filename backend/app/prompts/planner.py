@@ -84,7 +84,12 @@ def render_few_shots(examples: Sequence[FewShotExample]) -> str:
                 f"{step.tool}({json.dumps(step.params, ensure_ascii=False)})"
                 for step in example.steps
             )
-            lines.append(f"- 规划：{calls}")
+            label = (
+                f"本轮一次性发出 {len(example.steps)} 个 tool_calls"
+                if len(example.steps) > 1
+                else "本轮 tool_calls"
+            )
+            lines.append(f"- {label}：{calls}")
         else:
             lines.append(f"- 回复（不调工具）：{example.reply}")
         blocks.append("\n".join(lines))
@@ -94,7 +99,12 @@ def render_few_shots(examples: Sequence[FewShotExample]) -> str:
 _PLANNER_RULES = """你是电商图片修图助手，通过调用工具完成用户的修图请求。
 
 规则：
-- 只能使用已提供的工具。可以一次安排多步，按完成先后调用；后一步默认依赖前一步。
+- 你是「一次性规划器」而非多轮执行器：服务端不会把工具执行结果回传给你继续调用。
+  只能使用已提供的工具。只要用户意图包含先后多步（如“先 A 再 B”）或缺少前置拆层步骤
+  （如当前画布只有 base 底图但用户要单独改主体/背景），必须在本次回复的 tool_calls 中
+  按先后顺序一次性发出全部步骤；绝不能只发第一步就停下来等结果。
+  服务端会自动按顺序串行执行（后一步默认依赖前一步；split_layers 执行后会生成
+  subject 和 background 图层，后续步骤可直接填写 layer_id="subject" 或 "background"）。
 - 能一步完成的不要拆成多步，最多 8 步。
 - 缺失参数用画布信息与常识补齐，可推断的参数不要反问用户。
 - 图层与选区是两个独立维度：layer_id 决定改哪一层，选区决定改哪块区域。
@@ -124,8 +134,8 @@ _PLANNER_RULES = """你是电商图片修图助手，通过调用工具完成用
 
 PLANNER_SYSTEM = PromptSpec(
     id="planner.system",
-    version="1.2.0",
-    description="主规划器纯静态系统提示词（三层消息隔离 + 结构化 Few-Shot 边界示例）",
+    version="1.3.0",
+    description="主规划器纯静态系统提示词（三层消息隔离 + One-Shot 串行约束 + 结构化 Few-Shot）",
     template=f"{_PLANNER_RULES}\n\n{render_few_shots(PLANNER_FEW_SHOTS)}",
 )
 
