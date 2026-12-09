@@ -22,6 +22,7 @@ from app.eval.agent_runner import (
 )
 from app.prompts import (
     IMAGE_REPLACE_BACKGROUND,
+    PLANNER_FEW_SHOTS,
     PLANNER_SYSTEM,
     PROMPTS,
     PromptSpec,
@@ -29,6 +30,7 @@ from app.prompts import (
     manifest,
     prompt_of,
 )
+from app.tools import spec_of
 
 
 def test_prompt_registry_has_unique_ids_and_stable_fingerprints():
@@ -215,3 +217,23 @@ def test_eval_agent_cli_handles_missing_dataset(tmp_path: Path, capsys):
     code = eval_agent_main(["--dataset", str(tmp_path / "missing.json")])
     assert code == 2
     assert "未找到" in capsys.readouterr().err
+
+
+def test_few_shot_examples_match_tool_schemas_and_do_not_leak_eval_cases():
+    assert PLANNER_SYSTEM.version == "1.2.0"
+    assert "参考示例" in PLANNER_SYSTEM.template
+    assert len(PLANNER_FEW_SHOTS) >= 4
+
+    eval_goals = {case.goal.strip() for case in load_agent_cases()}
+    for example in PLANNER_FEW_SHOTS:
+        # 避免评测集数据泄露：Few-Shot 示例指令不能照抄 Golden Eval 用例
+        assert example.goal.strip() not in eval_goals
+        assert bool(example.steps) != bool(example.reply)
+        assert example.goal in PLANNER_SYSTEM.template
+
+        for step in example.steps:
+            spec = spec_of(step.tool)
+            # 示例参数必须严格通过真实 Pydantic 模型校验，且不能包含服务端隐藏参数
+            spec.params.model_validate(step.params)
+            leaked_hidden = set(step.params) & set(spec.agent_hidden)
+            assert not leaked_hidden, f"{step.tool} 示例包含隐藏参数：{leaked_hidden}"

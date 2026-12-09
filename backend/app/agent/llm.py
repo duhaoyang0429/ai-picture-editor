@@ -48,6 +48,7 @@ def planner():
         model=settings.planner_model,
         api_key=api_key,
         base_url=base_url,
+        # 关闭深度思考以降低交互首字延迟（TTFT），由静态 Few-Shot 示例与 verify 护栏保障多步稳定性
         extra_body={"thinking": {"type": "disabled"}} if use_deepseek else None,
         temperature=0,
     )

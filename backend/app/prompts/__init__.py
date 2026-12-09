@@ -17,10 +17,14 @@ from app.prompts.image import (
     MARKETING_PROMPTS,
 )
 from app.prompts.planner import (
+    PLANNER_FEW_SHOTS,
     PLANNER_PROMPTS,
     PLANNER_REPAIR,
     PLANNER_REVISE,
     PLANNER_SYSTEM,
+    FewShotExample,
+    FewShotStep,
+    render_few_shots,
 )
 
 PROMPTS: tuple[PromptSpec, ...] = (*PLANNER_PROMPTS, *IMAGE_PROMPTS)
@@ -45,6 +49,8 @@ def manifest(prefix: str | None = None) -> dict[str, str]:
 
 
 __all__ = [
+    "FewShotExample",
+    "FewShotStep",
     "IMAGE_ERASE_SCOPED",
     "IMAGE_ERASE_WHOLE",
     "IMAGE_MARKETING_MODEL",
@@ -58,6 +64,7 @@ __all__ = [
     "IMAGE_REPLACE_REGION_WHOLE",
     "IMAGE_UPSCALE",
     "MARKETING_PROMPTS",
+    "PLANNER_FEW_SHOTS",
     "PLANNER_PROMPTS",
     "PLANNER_REPAIR",
     "PLANNER_REVISE",
@@ -67,4 +74,5 @@ __all__ = [
     "UnknownPrompt",
     "manifest",
     "prompt_of",
+    "render_few_shots",
 ]
