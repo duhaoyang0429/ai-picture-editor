@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from app.agent import graph, reflection
-from app.agent.graph import PlanResult
+from app.agent.graph import PlanResult, PlanUsage
 from app.agent.plan import IssueKind, PlanIssue
 from app.eval.agent import main as eval_agent_main
 from app.eval.agent_cases import AgentExpectation, load_agent_cases
@@ -238,3 +239,158 @@ def test_few_shot_examples_match_tool_schemas_and_do_not_leak_eval_cases():
             spec.params.model_validate(step.params)
             leaked_hidden = set(step.params) & set(spec.agent_hidden)
             assert not leaked_hidden, f"{step.tool} 示例包含隐藏参数：{leaked_hidden}"
+
+
+async def test_graph_run_accumulates_tokens_and_repair_attempts(monkeypatch):
+    responses = [
+        # 第 1 次规划给出非法 direction，触发 LangGraph 一次自修正；使用 DeepSeek 原生字段
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "flip_layer", "args": {"direction": "左右"}, "id": "c1"}],
+            response_metadata={
+                "token_usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 20,
+                    "total_tokens": 1020,
+                    "prompt_cache_hit_tokens": 800,
+                }
+            },
+        ),
+        # 第 2 次自修正返回合法参数；使用 LangChain 标准 usage_metadata
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "flip_layer", "args": {"direction": "horizontal"}, "id": "c2"}],
+            usage_metadata={
+                "input_tokens": 1200,
+                "output_tokens": 30,
+                "total_tokens": 1230,
+                "input_token_details": {"cache_read": 1000},
+            },
+        ),
+    ]
+
+    class _FakePlanner:
+        def __init__(self) -> None:
+            self.index = 0
+
+        async def ainvoke(self, messages):
+            msg = responses[self.index]
+            self.index += 1
+            return msg
+
+    fake = _FakePlanner()
+    monkeypatch.setattr(graph, "planner", lambda: fake)
+
+    result = await graph.run("水平翻转", "画幅 800×800；图层 1 个（base=底图）；修订号 1")
+    assert result.error is None
+    assert [step["tool"] for step in result.plan] == ["flip_layer"]
+    assert result.usage.llm_calls == 2
+    assert result.usage.repair_attempts == 1
+    assert result.usage.prompt_tokens == 2200
+    assert result.usage.cached_tokens == 1800
+    assert result.usage.uncached_prompt_tokens == 400
+    assert result.usage.completion_tokens == 50
+    assert result.usage.total_tokens == 2250
+    assert result.usage.cache_hit_rate == pytest.approx(1800 / 2200)
+
+
+async def test_eval_report_tracks_tokens_cache_retries_and_baseline_diff(tmp_path: Path):
+    cases = load_agent_cases(
+        case_ids={"route_flip_vs_rotate_flip", "refuse_unrelated_poetry"}
+    )
+
+    async def runner_v0(goal: str, context: str, memory=(), *, document=None) -> PlanResult:
+        if "绝句" in goal:
+            return PlanResult(
+                reply="我只支持图片编辑。",
+                plan=[],
+                usage=PlanUsage(
+                    prompt_tokens=1000,
+                    cached_tokens=400,
+                    completion_tokens=20,
+                    total_tokens=1020,
+                    llm_calls=1,
+                    repair_attempts=0,
+                ),
+            )
+        return PlanResult(
+            reply="好，正在水平翻转。",
+            plan=[{"tool": "flip_layer", "params": {"direction": "horizontal"}}],
+            usage=PlanUsage(
+                prompt_tokens=2000,
+                cached_tokens=800,
+                completion_tokens=40,
+                total_tokens=2040,
+                llm_calls=2,
+                repair_attempts=1,
+            ),
+        )
+
+    async def runner_v3(goal: str, context: str, memory=(), *, document=None) -> PlanResult:
+        if "绝句" in goal:
+            return PlanResult(
+                reply="我只支持图片编辑。",
+                plan=[],
+                usage=PlanUsage(
+                    prompt_tokens=1200,
+                    cached_tokens=1140,
+                    completion_tokens=18,
+                    total_tokens=1218,
+                    llm_calls=1,
+                    repair_attempts=0,
+                ),
+            )
+        return PlanResult(
+            reply="好，正在水平翻转。",
+            plan=[{"tool": "flip_layer", "params": {"direction": "horizontal"}}],
+            usage=PlanUsage(
+                prompt_tokens=1200,
+                cached_tokens=1140,
+                completion_tokens=22,
+                total_tokens=1222,
+                llm_calls=1,
+                repair_attempts=0,
+            ),
+        )
+
+    report_v0 = await evaluate_agent(cases, concurrency=2, runner=runner_v0)
+    assert report_v0.total_llm_calls == 3
+    assert report_v0.total_repair_attempts == 1
+    assert report_v0.repaired_cases == 1
+    assert report_v0.total_prompt_tokens == 3000
+    assert report_v0.total_cached_tokens == 1200
+    assert report_v0.total_uncached_prompt_tokens == 1800
+    assert report_v0.cache_hit_rate == pytest.approx(0.4)
+
+    baseline_path = tmp_path / "v0.json"
+    save_report(report_v0, baseline_path)
+
+    report_v3 = await evaluate_agent(cases, concurrency=2, runner=runner_v3)
+    diff = diff_reports(load_report(baseline_path), report_v3)
+    assert diff.baseline_cache_hit_rate == pytest.approx(0.4)
+    assert diff.current_cache_hit_rate == pytest.approx(0.95)
+    assert diff.baseline_uncached_prompt_tokens == 1800
+    assert diff.current_uncached_prompt_tokens == 120
+    assert diff.baseline_llm_calls == 3
+    assert diff.current_llm_calls == 2
+    assert diff.baseline_repair_attempts == 1
+    assert diff.current_repair_attempts == 0
+
+    rendered = render_agent_report(report_v3, diff)
+    assert "calls 2 (repairs 0)" in rendered
+    assert "Tokens: total 2,440" in rendered
+    assert "Cache hit diff: 40.0% -> 95.0% (+55.0%)" in rendered
+    assert "Calls diff: 3 -> 2 (-1) | repairs 1 -> 0 (-1)" in rendered
+
+    # 向下兼容旧版无 Token/重试字段的基线 JSON
+    legacy_baseline = {
+        "prompts": report_v0.prompts,
+        "summary": {"passed": 2, "total": 2, "pass_rate": 1.0, "avg_latency_ms": 500.0},
+        "results": [{"id": c.id, "ok": True} for c in cases],
+    }
+    legacy_diff = diff_reports(legacy_baseline, report_v3)
+    assert legacy_diff.baseline_total_tokens is None
+    assert legacy_diff.baseline_cache_hit_rate is None
+    legacy_rendered = render_agent_report(report_v3, legacy_diff)
+    assert "Cache hit diff:" not in legacy_rendered
+    assert "Tokens diff:" not in legacy_rendered

@@ -47,10 +47,59 @@ def _build_messages(
     return messages
 
 
+class PlanUsage(NamedTuple):
+    prompt_tokens: int = 0
+    cached_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    llm_calls: int = 0
+    repair_attempts: int = 0
+
+    @property
+    def uncached_prompt_tokens(self) -> int:
+        return max(0, self.prompt_tokens - self.cached_tokens)
+
+    @property
+    def cache_hit_rate(self) -> float | None:
+        if self.prompt_tokens <= 0:
+            return None
+        return self.cached_tokens / self.prompt_tokens
+
+
 class PlanResult(NamedTuple):
     reply: str
     plan: list[dict]
     error: str | None = None
+    usage: PlanUsage = PlanUsage()
+
+
+def _extract_usage(message: AIMessage) -> tuple[int, int, int, int]:
+    """兼容提取 LangChain usage_metadata 与 DeepSeek/OpenAI/DashScope token_usage。"""
+    usage = getattr(message, "usage_metadata", None) or {}
+    response_meta = getattr(message, "response_metadata", None) or {}
+    token_usage = response_meta.get("token_usage") or {}
+
+    prompt_tokens = int(usage.get("input_tokens") or token_usage.get("prompt_tokens") or 0)
+    completion_tokens = int(
+        usage.get("output_tokens") or token_usage.get("completion_tokens") or 0
+    )
+    total_tokens = int(
+        usage.get("total_tokens")
+        or token_usage.get("total_tokens")
+        or (prompt_tokens + completion_tokens)
+    )
+
+    input_details = usage.get("input_token_details") or {}
+    prompt_details = token_usage.get("prompt_tokens_details") or {}
+    cached_tokens = int(
+        input_details.get("cache_read")
+        or token_usage.get("prompt_cache_hit_tokens")
+        or prompt_details.get("cached_tokens")
+        or 0
+    )
+    if prompt_tokens > 0:
+        cached_tokens = min(cached_tokens, prompt_tokens)
+    return prompt_tokens, cached_tokens, completion_tokens, total_tokens
 
 
 class AgentState(TypedDict):
@@ -61,6 +110,11 @@ class AgentState(TypedDict):
     plan: list[dict]
     reply: str
     attempts: int
+    llm_calls: int
+    prompt_tokens: int
+    cached_tokens: int
+    completion_tokens: int
+    total_tokens: int
     issue: PlanIssue | None
     original_plan: list[dict]
     original_issue: PlanIssue | None
@@ -75,9 +129,15 @@ async def _plan(state: AgentState) -> dict:
             _wrap_data("user_goal", state["goal"]),
         )
     )
+    prompt_tokens, cached_tokens, completion_tokens, total_tokens = _extract_usage(message)
     return {
         "plan": [{"tool": call["name"], "params": call["args"]} for call in message.tool_calls],
         "reply": _text_of(message),
+        "llm_calls": state["llm_calls"] + 1,
+        "prompt_tokens": state["prompt_tokens"] + prompt_tokens,
+        "cached_tokens": state["cached_tokens"] + cached_tokens,
+        "completion_tokens": state["completion_tokens"] + completion_tokens,
+        "total_tokens": state["total_tokens"] + total_tokens,
         "issue": None,
         "error": None,
     }
@@ -147,10 +207,16 @@ async def _repair_plan(state: AgentState) -> dict:
             reflection.repair_notice(state["goal"], issue),
         )
     )
+    prompt_tokens, cached_tokens, completion_tokens, total_tokens = _extract_usage(message)
     return {
         "plan": [{"tool": call["name"], "params": call["args"]} for call in message.tool_calls],
         "reply": _text_of(message),
         "attempts": state["attempts"] + 1,
+        "llm_calls": state["llm_calls"] + 1,
+        "prompt_tokens": state["prompt_tokens"] + prompt_tokens,
+        "cached_tokens": state["cached_tokens"] + cached_tokens,
+        "completion_tokens": state["completion_tokens"] + completion_tokens,
+        "total_tokens": state["total_tokens"] + total_tokens,
     }
 
 
@@ -194,15 +260,28 @@ async def run(
             "plan": [],
             "reply": "",
             "attempts": 0,
+            "llm_calls": 0,
+            "prompt_tokens": 0,
+            "cached_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
             "issue": None,
             "original_plan": [],
             "original_issue": None,
             "error": None,
         }
     )
+    usage = PlanUsage(
+        prompt_tokens=state["prompt_tokens"],
+        cached_tokens=state["cached_tokens"],
+        completion_tokens=state["completion_tokens"],
+        total_tokens=state["total_tokens"],
+        llm_calls=state["llm_calls"],
+        repair_attempts=state["attempts"],
+    )
     if state["error"]:
-        return PlanResult(state["error"], [], state["error"])
-    return PlanResult(spoken(state["reply"], state["plan"]), state["plan"], None)
+        return PlanResult(state["error"], [], state["error"], usage)
+    return PlanResult(spoken(state["reply"], state["plan"]), state["plan"], None, usage)
 
 
 async def revise(
