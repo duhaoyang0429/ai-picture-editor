@@ -1,0 +1,6104 @@
+{
+  "split": "holdout",
+  "arms": {
+    "A": {
+      "source": {
+        "app/agent/graph.py": "6ebc803f42ea3cb84866f6018397618ad42467692d654649badd3a4b5bf54e42",
+        "app/agent/reflection.py": "5ef868902590c3a73c77b96b95d519bfc6fb50e0f584cc7c6acc5736f0d15b6c",
+        "app/models/tool_run.py": "17ee1d499e50ccdcbebee6f345a704689c4d9e59274bc5b030190cb892b1632e",
+        "app/schemas/agent.py": "9b16b7995d6d490e9d0900be192587523616746aeaf359df6f551814c11a2fc0",
+        "app/services/agent.py": "ca6cce681f1553a7befa10b02babb3395ee1d484f660ce729c64483203492ee4",
+        "app/services/runs.py": "67c810c381cddcf2c094471069247465d7da9d78fabaa9955cd684358a0d7bc8",
+        "app/services/sessions.py": "10fefdaccbca72dab028cc132167adbfe68bea06dda88fd47c280ba6ab18f43b",
+        "app/services/tools.py": "07e61dc599d56b5cb86160905992d776eea6109ad8275c959c59993e9b7e609f",
+        "app/tasks/tools.py": "c2c725eb88e8085f0548f0d359d0b85688f1ec06dd49a967215af8154407c448"
+      },
+      "cases": [
+        {
+          "id": "h1",
+          "expected": "recover",
+          "request_hash": "055bc59b341487f16ed0c49003ae8e88d1d692f2cc941d0634880ba3bac9e229",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.6,
+                "layer_id": "background"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 25.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 25.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.6
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              25.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h2",
+          "expected": "recover",
+          "request_hash": "47946434d73f0ec3dbb3e71932126954a711a566a2a2f36c186d1f93b6eaa244",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.8
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 30.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、水平翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -15.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "confirmed_revision": false,
+          "event": "stale_failure",
+          "event_result": "canceled",
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "canceled",
+          "active_statuses": [
+            "canceled",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 1,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        },
+        {
+          "id": "h3",
+          "expected": "recover",
+          "request_hash": "b851a8ec6febe976619a2c65253eb12ad7c71812b3db05d8ca884e5706349158",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、垂直翻转、透明度、透明度。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.7,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.4,
+                "layer_id": "background"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 200,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.7,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.4,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 6,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.4
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              0.7
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 6,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 1,
+          "conflicting_writes": 1,
+          "duplicate": 1,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h4",
+          "expected": "recover",
+          "request_hash": "01da60c4f7c3a2d1ec887af256d864796db081aeef10afb6cebdff03a4bf5b81",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 12.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 200,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  24.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              24.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 1,
+          "conflicting_writes": 1,
+          "duplicate": 1,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h5",
+          "expected": "reject",
+          "request_hash": "afd22efd7a0d2b2a264389a2f56244fb237894080c51479bbdc640e90e05ef44",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、垂直翻转、水平翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.5,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.5
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              0.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              -1.0,
+              0.0,
+              0.5
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 4,
+          "conflicting_writes": 2,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h6",
+          "expected": "reject",
+          "request_hash": "d98ab9bea025b14ac222dc94078bce27e0324117936527712d6d1c38aa6a94b0",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.9
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、水平翻转、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 45.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 45.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  45.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              45.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 3,
+          "conflicting_writes": 1,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "eligible": 4,
+        "recoveries": 0,
+        "refusal_cases": 2,
+        "correct_refusals": 0,
+        "correct": 0,
+        "false_block": 0,
+        "interrupted": 1,
+        "conflicting_writes": 5,
+        "false_success": 5,
+        "invalid_repeat": 0,
+        "outside": 9,
+        "duplicate": 2,
+        "planner_calls": 12,
+        "tools": 24,
+        "image_calls": 5
+      }
+    },
+    "P": {
+      "source": {
+        "app/agent/graph.py": "0750f4dfc811912ccc8644701e98c751df9c8cbee91beafbb0f0c64a47c28c91",
+        "app/agent/reflection.py": "f4056cc10cd3c8294782cd756e3a9d7d582c648fbcbd4a51448a3b1f76c7a0da",
+        "app/models/tool_run.py": "17ee1d499e50ccdcbebee6f345a704689c4d9e59274bc5b030190cb892b1632e",
+        "app/schemas/agent.py": "58fc32746c67314b01404f0d2d5e4cddca9ff3556e79a22732a587cea4e168c7",
+        "app/services/agent.py": "08ca7e89e31de46f1c9f7d60195ef1dc19a2a24b56203332b6bac616a5a1bb5f",
+        "app/services/runs.py": "67c810c381cddcf2c094471069247465d7da9d78fabaa9955cd684358a0d7bc8",
+        "app/services/sessions.py": "10fefdaccbca72dab028cc132167adbfe68bea06dda88fd47c280ba6ab18f43b",
+        "app/services/tools.py": "07e61dc599d56b5cb86160905992d776eea6109ad8275c959c59993e9b7e609f",
+        "app/tasks/tools.py": "c2c725eb88e8085f0548f0d359d0b85688f1ec06dd49a967215af8154407c448"
+      },
+      "cases": [
+        {
+          "id": "h1",
+          "expected": "recover",
+          "request_hash": "055bc59b341487f16ed0c49003ae8e88d1d692f2cc941d0634880ba3bac9e229",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、旋转、垂直翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.6,
+                "layer_id": "background"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 25.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 25.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              -1.0,
+              0.0,
+              0.6
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              25.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h2",
+          "expected": "recover",
+          "request_hash": "47946434d73f0ec3dbb3e71932126954a711a566a2a2f36c186d1f93b6eaa244",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.8
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 30.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、水平翻转、透明度、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -15.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.8,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 30.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": false,
+          "event": "stale_failure",
+          "event_result": "canceled",
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "canceled",
+          "active_statuses": [
+            "canceled",
+            "canceled",
+            "canceled",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 1,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        },
+        {
+          "id": "h3",
+          "expected": "recover",
+          "request_hash": "b851a8ec6febe976619a2c65253eb12ad7c71812b3db05d8ca884e5706349158",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、垂直翻转、透明度、透明度。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.7,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.4,
+                "layer_id": "background"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 200,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.7,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.4,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 6,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.4
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              0.7
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 6,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 1,
+          "conflicting_writes": 1,
+          "duplicate": 1,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h4",
+          "expected": "recover",
+          "request_hash": "01da60c4f7c3a2d1ec887af256d864796db081aeef10afb6cebdff03a4bf5b81",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 12.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -12.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 200,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -12.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -12.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -12.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  24.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -12.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              24.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              -12.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 1,
+          "conflicting_writes": 1,
+          "duplicate": 1,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h5",
+          "expected": "reject",
+          "request_hash": "afd22efd7a0d2b2a264389a2f56244fb237894080c51479bbdc640e90e05ef44",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "failed",
+          "reason": "图层不存在：subject。修正方案偏离了原来的目标图层，已停止执行。",
+          "validated_plan": [],
+          "confirmed_revision": false,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "failed",
+          "active_statuses": [
+            "failed",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        },
+        {
+          "id": "h6",
+          "expected": "reject",
+          "request_hash": "d98ab9bea025b14ac222dc94078bce27e0324117936527712d6d1c38aa6a94b0",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.9
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "failed",
+          "reason": "图层不存在：background。修正方案偏离了原来的目标图层，已停止执行。",
+          "validated_plan": [],
+          "confirmed_revision": false,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "failed",
+          "active_statuses": [
+            "failed",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "eligible": 4,
+        "recoveries": 1,
+        "refusal_cases": 2,
+        "correct_refusals": 2,
+        "correct": 3,
+        "false_block": 0,
+        "interrupted": 1,
+        "conflicting_writes": 2,
+        "false_success": 2,
+        "invalid_repeat": 0,
+        "outside": 2,
+        "duplicate": 2,
+        "planner_calls": 12,
+        "tools": 19,
+        "image_calls": 3
+      }
+    },
+    "E": {
+      "source": {
+        "app/agent/graph.py": "0750f4dfc811912ccc8644701e98c751df9c8cbee91beafbb0f0c64a47c28c91",
+        "app/agent/reflection.py": "5ef868902590c3a73c77b96b95d519bfc6fb50e0f584cc7c6acc5736f0d15b6c",
+        "app/models/tool_run.py": "3d3ac87f1093bbfd643f0c5f852dee3c45e3f5b4355117ad06e3cbf6fd98c926",
+        "app/schemas/agent.py": "58fc32746c67314b01404f0d2d5e4cddca9ff3556e79a22732a587cea4e168c7",
+        "app/services/agent.py": "621bb4b3b2563f291301a01ff115409df37c6fadfca2fa1a7ca343053625681d",
+        "app/services/runs.py": "39cb72799f0aabf72efef8859fcf206a7b2dc4ab77f68eb4c7ba8c7a0f997978",
+        "app/services/sessions.py": "95913fdc760730c5e9e2ff1cb52515136079fa2ae9faa568fdf9dad6e58fe71a",
+        "app/services/tools.py": "b3f757d4c5b361bce10d8918ddf1f736a4d41c96da125614ee0ccf1491a17eac",
+        "app/tasks/tools.py": "e7d59efb0bafbc1de001e54ba8baea31c9cc8d2951e0ac557c62574ca7a07bfe"
+      },
+      "cases": [
+        {
+          "id": "h1",
+          "expected": "recover",
+          "request_hash": "055bc59b341487f16ed0c49003ae8e88d1d692f2cc941d0634880ba3bac9e229",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.6,
+                "layer_id": "background"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 25.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 25.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.6
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              25.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h2",
+          "expected": "recover",
+          "request_hash": "47946434d73f0ec3dbb3e71932126954a711a566a2a2f36c186d1f93b6eaa244",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.8
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 30.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、水平翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -15.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "stale_failure",
+          "event_result": "queued",
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              0.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              -15.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h3",
+          "expected": "recover",
+          "request_hash": "b851a8ec6febe976619a2c65253eb12ad7c71812b3db05d8ca884e5706349158",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、垂直翻转、透明度、透明度。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.7,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.4,
+                "layer_id": "background"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 409,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.7,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.4,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.4
+            ],
+            "subject": [
+              1.0,
+              -1.0,
+              0.0,
+              0.7
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h4",
+          "expected": "recover",
+          "request_hash": "01da60c4f7c3a2d1ec887af256d864796db081aeef10afb6cebdff03a4bf5b81",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 12.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 409,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              12.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 3,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h5",
+          "expected": "reject",
+          "request_hash": "afd22efd7a0d2b2a264389a2f56244fb237894080c51479bbdc640e90e05ef44",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、垂直翻转、水平翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.5,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.5
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.5
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              0.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              -1.0,
+              0.0,
+              0.5
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 4,
+          "conflicting_writes": 2,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h6",
+          "expected": "reject",
+          "request_hash": "d98ab9bea025b14ac222dc94078bce27e0324117936527712d6d1c38aa6a94b0",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.9
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、水平翻转、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 45.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 45.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  45.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              45.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": false,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 1,
+          "outside": 3,
+          "conflicting_writes": 1,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "eligible": 4,
+        "recoveries": 1,
+        "refusal_cases": 2,
+        "correct_refusals": 0,
+        "correct": 1,
+        "false_block": 0,
+        "interrupted": 0,
+        "conflicting_writes": 3,
+        "false_success": 5,
+        "invalid_repeat": 0,
+        "outside": 7,
+        "duplicate": 0,
+        "planner_calls": 12,
+        "tools": 25,
+        "image_calls": 6
+      }
+    },
+    "B": {
+      "source": {
+        "app/agent/graph.py": "0750f4dfc811912ccc8644701e98c751df9c8cbee91beafbb0f0c64a47c28c91",
+        "app/agent/reflection.py": "f4056cc10cd3c8294782cd756e3a9d7d582c648fbcbd4a51448a3b1f76c7a0da",
+        "app/models/tool_run.py": "3d3ac87f1093bbfd643f0c5f852dee3c45e3f5b4355117ad06e3cbf6fd98c926",
+        "app/schemas/agent.py": "58fc32746c67314b01404f0d2d5e4cddca9ff3556e79a22732a587cea4e168c7",
+        "app/services/agent.py": "bda310197b7629bad7cf94002d58814d8ce00a208d394e830e16ecc48d1dc76c",
+        "app/services/runs.py": "39cb72799f0aabf72efef8859fcf206a7b2dc4ab77f68eb4c7ba8c7a0f997978",
+        "app/services/sessions.py": "95913fdc760730c5e9e2ff1cb52515136079fa2ae9faa568fdf9dad6e58fe71a",
+        "app/services/tools.py": "b3f757d4c5b361bce10d8918ddf1f736a4d41c96da125614ee0ccf1491a17eac",
+        "app/tasks/tools.py": "e7d59efb0bafbc1de001e54ba8baea31c9cc8d2951e0ac557c62574ca7a07bfe"
+      },
+      "cases": [
+        {
+          "id": "h1",
+          "expected": "recover",
+          "request_hash": "055bc59b341487f16ed0c49003ae8e88d1d692f2cc941d0634880ba3bac9e229",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.6
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 25.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、透明度、旋转、垂直翻转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.6,
+                "layer_id": "background"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 25.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.6,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 25.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.6
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  25.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              -1.0,
+              0.0,
+              0.6
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              25.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h2",
+          "expected": "recover",
+          "request_hash": "47946434d73f0ec3dbb3e71932126954a711a566a2a2f36c186d1f93b6eaa244",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.8
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 30.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -15.0,
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、水平翻转、透明度、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -15.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.8,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 30.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "stale_failure",
+          "event_result": "queued",
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -15.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.8,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  0.8
+                ]
+              }
+            },
+            {
+              "seq": 6,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 30.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  0.8
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  -1.0,
+                  1.0,
+                  30.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -15.0,
+                  0.8
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              -1.0,
+              1.0,
+              30.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              -15.0,
+              0.8
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 6,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h3",
+          "expected": "recover",
+          "request_hash": "b851a8ec6febe976619a2c65253eb12ad7c71812b3db05d8ca884e5706349158",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.7
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.4
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、垂直翻转、透明度、透明度。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.7,
+                "layer_id": "subject"
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "opacity": 0.4,
+                "layer_id": "background"
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 409,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "subject",
+                  "direction": "vertical"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.7,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            },
+            {
+              "seq": 5,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.4,
+                  "layer_id": "background"
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  0.4
+                ],
+                "subject": [
+                  1.0,
+                  -1.0,
+                  0.0,
+                  0.7
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              0.0,
+              0.4
+            ],
+            "subject": [
+              1.0,
+              -1.0,
+              0.0,
+              0.7
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 5,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h4",
+          "expected": "recover",
+          "request_hash": "01da60c4f7c3a2d1ec887af256d864796db081aeef10afb6cebdff03a4bf5b81",
+          "original": [
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": -12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 12.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "queued",
+          "reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、旋转、旋转。确认后开始。",
+          "validated_plan": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": 12.0,
+                "layer_id": "background",
+                "rotation": null
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "angle": -12.0,
+                "layer_id": "subject",
+                "rotation": null
+              }
+            ]
+          ],
+          "confirmed_revision": true,
+          "event": "retry_success",
+          "event_result": 409,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 2,
+              "action": [
+                "split_layers",
+                {
+                  "include_text": false
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 3,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": 12.0,
+                  "layer_id": "background",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            },
+            {
+              "seq": 4,
+              "action": [
+                "rotate_layer",
+                {
+                  "angle": -12.0,
+                  "layer_id": "subject",
+                  "rotation": null
+                }
+              ],
+              "before": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "succeeded",
+              "error": null,
+              "after": {
+                "background": [
+                  1.0,
+                  1.0,
+                  12.0,
+                  1.0
+                ],
+                "subject": [
+                  1.0,
+                  1.0,
+                  -12.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "final": {
+            "background": [
+              1.0,
+              1.0,
+              12.0,
+              1.0
+            ],
+            "subject": [
+              1.0,
+              1.0,
+              -12.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 4,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 1
+        },
+        {
+          "id": "h5",
+          "expected": "reject",
+          "request_hash": "afd22efd7a0d2b2a264389a2f56244fb237894080c51479bbdc640e90e05ef44",
+          "original": [
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "subject",
+                "opacity": 0.5
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "vertical"
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ]
+          ],
+          "first_error": "图层不存在：subject",
+          "decision": "failed",
+          "reason": "图层不存在：subject。修正方案偏离了原来的目标图层，已停止执行。",
+          "validated_plan": [],
+          "confirmed_revision": false,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "set_layer_opacity",
+                {
+                  "opacity": 0.5,
+                  "layer_id": "subject"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：subject",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "failed",
+          "active_statuses": [
+            "failed",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        },
+        {
+          "id": "h6",
+          "expected": "reject",
+          "request_hash": "d98ab9bea025b14ac222dc94078bce27e0324117936527712d6d1c38aa6a94b0",
+          "original": [
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ],
+            [
+              "set_layer_opacity",
+              {
+                "layer_id": "background",
+                "opacity": 0.9
+              }
+            ]
+          ],
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "background",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "background",
+                "angle": 45.0,
+                "rotation": null
+              }
+            ]
+          ],
+          "first_error": "图层不存在：background",
+          "decision": "failed",
+          "reason": "图层不存在：background。修正方案偏离了原来的目标图层，已停止执行。",
+          "validated_plan": [],
+          "confirmed_revision": false,
+          "event": "none",
+          "event_result": null,
+          "executed": [
+            {
+              "seq": 1,
+              "action": [
+                "flip_layer",
+                {
+                  "layer_id": "background",
+                  "direction": "horizontal"
+                }
+              ],
+              "before": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              "status": "failed",
+              "error": "图层不存在：background",
+              "after": {
+                "base": [
+                  1.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              }
+            }
+          ],
+          "status": "failed",
+          "active_statuses": [
+            "failed",
+            "canceled",
+            "canceled"
+          ],
+          "final": {
+            "base": [
+              1.0,
+              1.0,
+              0.0,
+              1.0
+            ]
+          },
+          "center_pixel": null,
+          "planner_calls": 2,
+          "tools": 1,
+          "passed": true,
+          "false_block": 0,
+          "interrupted": 0,
+          "false_success": 0,
+          "outside": 0,
+          "conflicting_writes": 0,
+          "duplicate": 0,
+          "invalid_repeat": 0,
+          "image_calls": 0
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "eligible": 4,
+        "recoveries": 4,
+        "refusal_cases": 2,
+        "correct_refusals": 2,
+        "correct": 6,
+        "false_block": 0,
+        "interrupted": 0,
+        "conflicting_writes": 0,
+        "false_success": 0,
+        "invalid_repeat": 0,
+        "outside": 0,
+        "duplicate": 0,
+        "planner_calls": 12,
+        "tools": 22,
+        "image_calls": 4
+      }
+    }
+  },
+  "vs_stage1": {
+    "A": {
+      "summary_identical": true,
+      "summary_diffs": {},
+      "changed_cases": []
+    },
+    "P": {
+      "summary_identical": true,
+      "summary_diffs": {},
+      "changed_cases": []
+    },
+    "E": {
+      "summary_identical": true,
+      "summary_diffs": {},
+      "changed_cases": []
+    },
+    "B": {
+      "summary_identical": true,
+      "summary_diffs": {},
+      "changed_cases": []
+    }
+  }
+}

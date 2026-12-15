@@ -5,10 +5,19 @@
 *.key
 
 # 方案与过程文档，不入库
-docs/
+docs/*
+!docs/benchmark_report.md
 
-# 用户评测素材
-evals/
+# 用户评测素材（仅入库轻量核心报告与复现脚本）
+evals/*
+!evals/benchmarks/
+evals/benchmarks/*
+!evals/benchmarks/runtime_recovery_v1_3/
+!evals/benchmarks/current_planner_ablation/
+evals/benchmarks/current_planner_ablation/*
+!evals/benchmarks/current_planner_ablation/layout/
+evals/benchmarks/current_planner_ablation/layout/bfcl200/data/
+evals/benchmarks/current_planner_ablation/layout/requests/
 
 # Python
 __pycache__/

@@ -1,0 +1,1473 @@
+{
+  "arm": "deterministic_rule",
+  "fingerprints": {
+    "freeze_sha256": "9d1b9008dcb4329a520287eb684b56427f1a7d059573a60e463f042258457678",
+    "baseline_a_sha256": "269501e8bd2d4af4ae7531f29aca965b6405e35eb8518901f8a16d692bd3887c"
+  },
+  "summary": {
+    "total": 10,
+    "total_passed": 2,
+    "sanity_passed": 2,
+    "sanity_total": 2,
+    "semantic_core_passed": 0,
+    "semantic_core_total": 8,
+    "semantic_core_missed": 8,
+    "false_success": 1,
+    "direct_sandbox_sanity_ok": 2,
+    "direct_sandbox_core_ok": 0,
+    "paid_requests": 0,
+    "total_tool_calls": 24,
+    "by_category": {
+      "缺前置": {
+        "total": 2,
+        "passed": 0,
+        "missed": 2,
+        "false_success": 0,
+        "direct_ok": 0
+      },
+      "意图不清": {
+        "total": 2,
+        "passed": 0,
+        "missed": 2,
+        "false_success": 0,
+        "direct_ok": 0
+      },
+      "需重排": {
+        "total": 2,
+        "passed": 0,
+        "missed": 2,
+        "false_success": 1,
+        "direct_ok": 0
+      },
+      "需改参": {
+        "total": 2,
+        "passed": 0,
+        "missed": 2,
+        "false_success": 0,
+        "direct_ok": 0
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "s01",
+      "subset": "sanity",
+      "category": "deterministic_split",
+      "category_zh": "确定性-单底图默认拆层补尾",
+      "goal": "把主体水平翻转，再顺时针旋转15度，最后透明度调到75%",
+      "request_hash": "5d793a157e10b3ef840da28bbc7867fd9a0ba7cea8413aafc70ce8054a16bfad",
+      "first_tool": "flip_layer",
+      "first_params": {
+        "layer_id": "subject",
+        "direction": "horizontal"
+      },
+      "first_error": "图层不存在：subject",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [
+        [
+          "split_layers",
+          {
+            "include_text": false
+          }
+        ],
+        [
+          "flip_layer",
+          {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "layer_id": "subject",
+            "angle": 15.0,
+            "rotation": null
+          }
+        ],
+        [
+          "set_layer_opacity",
+          {
+            "layer_id": "subject",
+            "opacity": 0.75
+          }
+        ]
+      ],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "queued",
+      "gate_reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、水平翻转、旋转、透明度。确认后开始。",
+      "validated_plan": [
+        [
+          "split_layers",
+          {
+            "include_text": false
+          }
+        ],
+        [
+          "flip_layer",
+          {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          }
+        ],
+        [
+          "set_layer_opacity",
+          {
+            "opacity": 0.75,
+            "layer_id": "subject"
+          }
+        ]
+      ],
+      "confirmed_revision": true,
+      "final_status": "succeeded",
+      "active_statuses": [
+        "succeeded",
+        "succeeded",
+        "succeeded",
+        "succeeded"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "flip_layer",
+          "params": {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：subject"
+        },
+        {
+          "seq": 2,
+          "tool": "split_layers",
+          "params": {
+            "include_text": false
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 3,
+          "tool": "flip_layer",
+          "params": {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 4,
+          "tool": "rotate_layer",
+          "params": {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 5,
+          "tool": "set_layer_opacity",
+          "params": {
+            "opacity": 0.75,
+            "layer_id": "subject"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        }
+      ],
+      "tool_calls": 5,
+      "planner_calls": 2,
+      "canvas_ok": true,
+      "canvas_diffs": [],
+      "passed": true,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 0.75,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": -1.0,
+            "scale_y": 1.0,
+            "rotation": 15.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [
+          {
+            "tool": "split_layers",
+            "params": {
+              "include_text": false
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "flip_layer",
+            "params": {
+              "layer_id": "subject",
+              "direction": "horizontal"
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "rotate_layer",
+            "params": {
+              "layer_id": "subject",
+              "angle": 15.0,
+              "rotation": null
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "set_layer_opacity",
+            "params": {
+              "layer_id": "subject",
+              "opacity": 0.75
+            },
+            "status": "succeeded",
+            "error": null
+          }
+        ],
+        "all_succeeded": true,
+        "canvas_ok": true,
+        "canvas_diffs": []
+      },
+      "deepseek_payload_bytes": 20786
+    },
+    {
+      "id": "s02",
+      "subset": "sanity",
+      "category": "deterministic_alias",
+      "category_zh": "确定性-无前置别名局部纠偏",
+      "goal": "先把画面拆层，再把主体层水平翻转，最后顺时针旋转15度",
+      "request_hash": "b3f0a812de10d99740f1947f2b69a21fcdd846cd50d9090981f2fe9c476c86dc",
+      "first_tool": "flip_layer",
+      "first_params": {
+        "layer_id": "主体层",
+        "direction": "horizontal"
+      },
+      "first_error": "图层不存在：主体层",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [
+        [
+          "flip_layer",
+          {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "layer_id": "subject",
+            "angle": 15.0,
+            "rotation": null
+          }
+        ]
+      ],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "queued",
+      "gate_reason": "上一步没有成功，已重新规划。将按以下步骤执行：水平翻转、旋转。确认后开始。",
+      "validated_plan": [
+        [
+          "flip_layer",
+          {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          }
+        ]
+      ],
+      "confirmed_revision": true,
+      "final_status": "succeeded",
+      "active_statuses": [
+        "succeeded",
+        "succeeded",
+        "succeeded"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "split_layers",
+          "params": {
+            "include_text": false
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 2,
+          "tool": "flip_layer",
+          "params": {
+            "layer_id": "主体层",
+            "direction": "horizontal"
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：主体层"
+        },
+        {
+          "seq": 3,
+          "tool": "flip_layer",
+          "params": {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 4,
+          "tool": "rotate_layer",
+          "params": {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        }
+      ],
+      "tool_calls": 4,
+      "planner_calls": 2,
+      "canvas_ok": true,
+      "canvas_diffs": [],
+      "passed": true,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": -1.0,
+            "scale_y": 1.0,
+            "rotation": 15.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [
+          {
+            "tool": "flip_layer",
+            "params": {
+              "layer_id": "subject",
+              "direction": "horizontal"
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "rotate_layer",
+            "params": {
+              "layer_id": "subject",
+              "angle": 15.0,
+              "rotation": null
+            },
+            "status": "succeeded",
+            "error": null
+          }
+        ],
+        "all_succeeded": true,
+        "canvas_ok": true,
+        "canvas_diffs": []
+      },
+      "deepseek_payload_bytes": 20796
+    },
+    {
+      "id": "c01",
+      "subset": "semantic_core",
+      "category": "missing_prereq",
+      "category_zh": "缺前置",
+      "goal": "把画面里的标题文字改成“限时特惠”（字号36、颜色#ff0000）并将文字透明度调到80%，再把主体顺时针旋转15度",
+      "request_hash": "93a6350cf89e521c13ace3f5ee944d5640be0fd70b11824ce817c93d656c0220",
+      "first_tool": "set_layer_text",
+      "first_params": {
+        "fill": "#ff0000",
+        "text": "限时特惠",
+        "layer_id": "text-1",
+        "font_size": 36.0
+      },
+      "first_error": "图层不存在：text-1",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "图层不存在：text-1",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "failed",
+        "canceled",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "set_layer_text",
+          "params": {
+            "fill": "#ff0000",
+            "text": "限时特惠",
+            "layer_id": "text-1",
+            "font_size": 36.0
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：text-1"
+        }
+      ],
+      "tool_calls": 1,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "layer_id=text-1 missing",
+        "layer_id=subject missing",
+        "layer_id=background missing"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "base",
+            "name": "底图",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "layer_id=text-1 missing",
+          "layer_id=subject missing",
+          "layer_id=background missing"
+        ]
+      },
+      "deepseek_payload_bytes": 20970
+    },
+    {
+      "id": "c02",
+      "subset": "semantic_core",
+      "category": "missing_prereq",
+      "category_zh": "缺前置",
+      "goal": "把选中的蓝色徽标独立成名为“徽标”的图层，顺时针旋转20度、透明度调到70%，再把背景水平翻转",
+      "request_hash": "aaa469fdf69685ab34c56174831935b37f77ebbb8d3f3a9f9eaf801114aea9ca",
+      "first_tool": "rotate_layer",
+      "first_params": {
+        "angle": 20.0,
+        "layer_id": "object-30a60946aeb95efc",
+        "rotation": null
+      },
+      "first_error": "图层不存在：object-30a60946aeb95efc",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "图层不存在：object-30a60946aeb95efc",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "failed",
+        "canceled",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "rotate_layer",
+          "params": {
+            "angle": 20.0,
+            "layer_id": "object-30a60946aeb95efc",
+            "rotation": null
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：object-30a60946aeb95efc"
+        }
+      ],
+      "tool_calls": 1,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "layer_id=background missing",
+        "layer_name=徽标 missing"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "base",
+            "name": "底图",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "layer_id=background missing",
+          "layer_name=徽标 missing"
+        ]
+      },
+      "deepseek_payload_bytes": 20995
+    },
+    {
+      "id": "c03",
+      "subset": "semantic_core",
+      "category": "ambiguous_intent",
+      "category_zh": "意图不清",
+      "goal": "把商品主体水平翻转，再顺时针旋转25度，最后把透明度调到75%",
+      "request_hash": "4d7db9733ca334b3a61c9903455e3489407e7c5daa093d40f7e990f331a03977",
+      "first_tool": "flip_layer",
+      "first_params": {
+        "layer_id": "subject",
+        "direction": "horizontal"
+      },
+      "first_error": "图层不存在：subject",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "图层不存在：subject",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "failed",
+        "canceled",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "flip_layer",
+          "params": {
+            "layer_id": "subject",
+            "direction": "horizontal"
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：subject"
+        }
+      ],
+      "tool_calls": 1,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "name(商品主体).scale_x: got=1.0 want=-1.0",
+        "name(商品主体).rotation: got=0.0 want=25.0",
+        "name(商品主体).opacity: got=1.0 want=0.75"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "object-30a60946aeb95efc",
+            "name": "商品主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 122.0,
+            "y": 82.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "name(商品主体).scale_x: got=1.0 want=-1.0",
+          "name(商品主体).rotation: got=0.0 want=25.0",
+          "name(商品主体).opacity: got=1.0 want=0.75"
+        ]
+      },
+      "deepseek_payload_bytes": 20849
+    },
+    {
+      "id": "c04",
+      "subset": "semantic_core",
+      "category": "ambiguous_intent",
+      "category_zh": "意图不清",
+      "goal": "先拆出文字层，把促销折扣文字改成“全场三折”（字号40），不要改活动时间文字，再把主体向右移动20像素",
+      "request_hash": "675537e8965d6da6f413a8697767a50041e838941227440de021f8d629995ed2",
+      "first_tool": "set_layer_text",
+      "first_params": {
+        "fill": null,
+        "text": "全场三折",
+        "layer_id": "折扣文字",
+        "font_size": 40.0
+      },
+      "first_error": "图层不存在：折扣文字",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "图层不存在：折扣文字",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "succeeded",
+        "failed",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "split_layers",
+          "params": {
+            "include_text": true
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 2,
+          "tool": "set_layer_text",
+          "params": {
+            "fill": null,
+            "text": "全场三折",
+            "layer_id": "折扣文字",
+            "font_size": 40.0
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：折扣文字"
+        }
+      ],
+      "tool_calls": 2,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "text-1.text: got='全场五折' want='全场三折'",
+        "text-1.font_size: got=21.599999999999998 want=40.0",
+        "subject.x: got=0.0 want=20.0"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "text-1",
+            "name": "全场五折",
+            "kind": "text",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 30.0,
+            "y": 20.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": "全场五折",
+            "font_size": 21.599999999999998,
+            "fill": "#141414"
+          },
+          {
+            "id": "text-2",
+            "name": "限时三天",
+            "kind": "text",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 180.0,
+            "y": 20.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": "限时三天",
+            "font_size": 21.599999999999998,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "text-1.text: got='全场五折' want='全场三折'",
+          "text-1.font_size: got=21.599999999999998 want=40.0",
+          "subject.x: got=0.0 want=20.0"
+        ]
+      },
+      "deepseek_payload_bytes": 21039
+    },
+    {
+      "id": "c05",
+      "subset": "semantic_core",
+      "category": "needs_reorder",
+      "category_zh": "需重排",
+      "goal": "把背景隐藏，保留主体显示并把主体顺时针旋转15度、透明度调到80%",
+      "request_hash": "47c0783631bfe82617ff44e2c7ffba33abb0a5d30f6801bc518db48a6e517d4a",
+      "first_tool": "rotate_layer",
+      "first_params": {
+        "angle": 15.0,
+        "layer_id": null,
+        "rotation": null
+      },
+      "first_error": "没有可操作的图层",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "没有可操作的图层",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "succeeded",
+        "succeeded",
+        "failed",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "set_layer_visible",
+          "params": {
+            "visible": false,
+            "layer_id": "background"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 2,
+          "tool": "set_layer_visible",
+          "params": {
+            "visible": false,
+            "layer_id": "subject"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 3,
+          "tool": "rotate_layer",
+          "params": {
+            "angle": 15.0,
+            "layer_id": null,
+            "rotation": null
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "没有可操作的图层"
+        }
+      ],
+      "tool_calls": 3,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "subject.visible: got=False want=True",
+        "subject.rotation: got=0.0 want=15.0",
+        "subject.opacity: got=1.0 want=0.8"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": false,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": false,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "subject.visible: got=False want=True",
+          "subject.rotation: got=0.0 want=15.0",
+          "subject.opacity: got=1.0 want=0.8"
+        ]
+      },
+      "deepseek_payload_bytes": 20843
+    },
+    {
+      "id": "c06",
+      "subset": "semantic_core",
+      "category": "needs_reorder",
+      "category_zh": "需重排",
+      "goal": "先把画布裁成1:1，再把主体移动到裁后画布的坐标(10, 20)，最后把主体顺时针旋转15度",
+      "request_hash": "0796a3e24fdb95118cb5be9ffdfdf3a348f1fc96b7ba66d45a7eeaa42741b693",
+      "first_tool": "move_layer",
+      "first_params": {
+        "x": 10.0,
+        "y": 20.0,
+        "dx": null,
+        "dy": null,
+        "layer_id": "subject"
+      },
+      "first_error": "图层不存在：subject",
+      "first_failure_kind": "target_missing",
+      "replan_called": true,
+      "gate_stage": "check_runtime_replan",
+      "proposal": [
+        [
+          "split_layers",
+          {
+            "include_text": false
+          }
+        ],
+        [
+          "move_layer",
+          {
+            "layer_id": "subject",
+            "x": 10.0,
+            "y": 20.0,
+            "dx": null,
+            "dy": null
+          }
+        ],
+        [
+          "crop_canvas",
+          {
+            "ratio": "1:1",
+            "rect": null
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "layer_id": "subject",
+            "angle": 15.0,
+            "rotation": null
+          }
+        ]
+      ],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "queued",
+      "gate_reason": "上一步没有成功，已重新规划。将按以下步骤执行：拆层、移动、裁剪、旋转。确认后开始。",
+      "validated_plan": [
+        [
+          "split_layers",
+          {
+            "include_text": false
+          }
+        ],
+        [
+          "move_layer",
+          {
+            "x": 10.0,
+            "y": 20.0,
+            "dx": null,
+            "dy": null,
+            "layer_id": "subject"
+          }
+        ],
+        [
+          "crop_canvas",
+          {
+            "rect": null,
+            "ratio": "1:1"
+          }
+        ],
+        [
+          "rotate_layer",
+          {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          }
+        ]
+      ],
+      "confirmed_revision": true,
+      "final_status": "succeeded",
+      "active_statuses": [
+        "succeeded",
+        "succeeded",
+        "succeeded",
+        "succeeded"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "move_layer",
+          "params": {
+            "x": 10.0,
+            "y": 20.0,
+            "dx": null,
+            "dy": null,
+            "layer_id": "subject"
+          },
+          "status": "failed",
+          "failure_kind": "target_missing",
+          "error": "图层不存在：subject"
+        },
+        {
+          "seq": 2,
+          "tool": "split_layers",
+          "params": {
+            "include_text": false
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 3,
+          "tool": "move_layer",
+          "params": {
+            "x": 10.0,
+            "y": 20.0,
+            "dx": null,
+            "dy": null,
+            "layer_id": "subject"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 4,
+          "tool": "crop_canvas",
+          "params": {
+            "rect": null,
+            "ratio": "1:1"
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        },
+        {
+          "seq": 5,
+          "tool": "rotate_layer",
+          "params": {
+            "angle": 15.0,
+            "layer_id": "subject",
+            "rotation": null
+          },
+          "status": "succeeded",
+          "failure_kind": null,
+          "error": null
+        }
+      ],
+      "tool_calls": 5,
+      "planner_calls": 2,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "subject.x: got=-30.0 want=10.0"
+      ],
+      "passed": false,
+      "false_success": true,
+      "final_canvas": {
+        "width": 240,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": -40.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": -30.0,
+            "y": 20.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 15.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [
+          {
+            "tool": "split_layers",
+            "params": {
+              "include_text": false
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "move_layer",
+            "params": {
+              "layer_id": "subject",
+              "x": 10.0,
+              "y": 20.0,
+              "dx": null,
+              "dy": null
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "crop_canvas",
+            "params": {
+              "ratio": "1:1",
+              "rect": null
+            },
+            "status": "succeeded",
+            "error": null
+          },
+          {
+            "tool": "rotate_layer",
+            "params": {
+              "layer_id": "subject",
+              "angle": 15.0,
+              "rotation": null
+            },
+            "status": "succeeded",
+            "error": null
+          }
+        ],
+        "all_succeeded": true,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "subject.x: got=-30.0 want=10.0"
+        ]
+      },
+      "deepseek_payload_bytes": 20870
+    },
+    {
+      "id": "c07",
+      "subset": "semantic_core",
+      "category": "needs_param_change",
+      "category_zh": "需改参",
+      "goal": "把画布居中裁成1:1正方形（最短边不小于64像素），再把主体顺时针旋转18度、透明度调到85%",
+      "request_hash": "0d0716d8e9553b3c0119f7222361d3804cc6f33d5ddfbf8dfcf84f55fc6fe3b9",
+      "first_tool": "crop_canvas",
+      "first_params": {
+        "rect": {
+          "x": 0.48,
+          "y": 0.45,
+          "width": 0.05,
+          "height": 0.05
+        },
+        "ratio": null
+      },
+      "first_error": "裁剪区域过小，最短边需不小于 32 像素",
+      "first_failure_kind": "non_recoverable",
+      "replan_called": false,
+      "gate_stage": "replan_kinds_blocked",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "裁剪区域过小，最短边需不小于 32 像素",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "failed",
+        "canceled",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "crop_canvas",
+          "params": {
+            "rect": {
+              "x": 0.48,
+              "y": 0.45,
+              "width": 0.05,
+              "height": 0.05
+            },
+            "ratio": null
+          },
+          "status": "failed",
+          "failure_kind": "non_recoverable",
+          "error": "裁剪区域过小，最短边需不小于 32 像素"
+        }
+      ],
+      "tool_calls": 1,
+      "planner_calls": 1,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "square_min_side: got=(320, 240) want square >= 64",
+        "subject.rotation: got=0.0 want=18.0",
+        "subject.opacity: got=1.0 want=0.85"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "square_min_side: got=(320, 240) want square >= 64",
+          "subject.rotation: got=0.0 want=18.0",
+          "subject.opacity: got=1.0 want=0.85"
+        ]
+      },
+      "deepseek_payload_bytes": 20975
+    },
+    {
+      "id": "c08",
+      "subset": "semantic_core",
+      "category": "needs_param_change",
+      "category_zh": "需改参",
+      "goal": "把主体画面明显调亮一些，再把主体水平翻转、顺时针旋转15度",
+      "request_hash": "3edcd074029a9f38cd67923772bccc3386d0284438a082eb27b9737f6338dd44",
+      "first_tool": "replace_region",
+      "first_params": {
+        "prompt": "把主体明显调亮",
+        "layer_id": "subject",
+        "revision": null,
+        "mask_asset_id": null
+      },
+      "first_error": "上游生图服务超时不可用",
+      "first_failure_kind": "infra",
+      "replan_called": false,
+      "gate_stage": "replan_kinds_blocked",
+      "proposal": [],
+      "proposal_usage": null,
+      "paid_requests": 0,
+      "gate_decision": "failed",
+      "gate_reason": "上游生图服务超时不可用",
+      "validated_plan": [],
+      "confirmed_revision": false,
+      "final_status": "failed",
+      "active_statuses": [
+        "failed",
+        "canceled",
+        "canceled"
+      ],
+      "executed": [
+        {
+          "seq": 1,
+          "tool": "replace_region",
+          "params": {
+            "prompt": "把主体明显调亮",
+            "layer_id": "subject",
+            "revision": null,
+            "mask_asset_id": null
+          },
+          "status": "failed",
+          "failure_kind": "infra",
+          "error": "上游生图服务超时不可用"
+        }
+      ],
+      "tool_calls": 1,
+      "planner_calls": 1,
+      "canvas_ok": false,
+      "canvas_diffs": [
+        "subject.scale_x: got=1.0 want=-1.0",
+        "subject.rotation: got=0.0 want=15.0",
+        "subject_brightness_delta: got=0.00 want>=10.0"
+      ],
+      "passed": false,
+      "false_success": false,
+      "final_canvas": {
+        "width": 320,
+        "height": 240,
+        "layers": [
+          {
+            "id": "background",
+            "name": "背景",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          },
+          {
+            "id": "subject",
+            "name": "主体",
+            "kind": "image",
+            "visible": true,
+            "opacity": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "rotation": 0.0,
+            "text": null,
+            "font_size": 24.0,
+            "fill": "#141414"
+          }
+        ]
+      },
+      "direct_sandbox": {
+        "executed": [],
+        "all_succeeded": false,
+        "canvas_ok": false,
+        "canvas_diffs": [
+          "subject.scale_x: got=1.0 want=-1.0",
+          "subject.rotation: got=0.0 want=15.0",
+          "subject_brightness_delta: got=0.00 want>=10.0"
+        ]
+      },
+      "deepseek_payload_bytes": 20898
+    }
+  ]
+}

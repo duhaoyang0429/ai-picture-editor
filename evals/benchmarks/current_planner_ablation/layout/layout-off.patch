@@ -1,0 +1,32 @@
+--- a/backend/app/agent/graph.py
++++ b/backend/app/agent/graph.py
+@@ -2,11 +2,11 @@
+ from functools import lru_cache
+ from typing import NamedTuple, TypedDict
+ 
+-from langchain_core.messages import AIMessage, BaseMessage
++from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+ from langgraph.graph import END, START, StateGraph
+ 
+ from app.agent import reflection
+-from app.agent.isolation import _wrap_data, build_messages
++from app.agent.isolation import _wrap_data
+ from app.agent.llm import planner
+ from app.agent.plan import IssueKind, PlanError, PlanIssue, PlanValidationError, validate
+ from app.layers import LayerDocument
+@@ -27,8 +27,13 @@
+     memory: Sequence[HistoryTurn],
+     body: str,
+ ) -> list[BaseMessage]:
+-    """三层消息隔离：纯静态 System → 多轮历史消息 → 尾部动态画布状态与当前输入。"""
+-    return build_messages(_SYSTEM, memory, f"{_wrap_data('canvas_state', context)}\n\n{body}")
++    """实验 C/D：沿用当前数据边界，将画布及历史还原为 system 内的文本。"""
++    canvas = _wrap_data("canvas_state", context)
++    history = "\n".join(
++        f"用户：{user}\n助手：{assistant or '（无回复）'}" for user, assistant in memory
++    )
++    system = f"{_SYSTEM}\n\n{canvas}\n\n最近几轮对话：\n{history or '（无）'}"
++    return [SystemMessage(system), HumanMessage(body)]
+ 
+ 
+ class PlanUsage(NamedTuple):

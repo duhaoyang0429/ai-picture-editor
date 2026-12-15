@@ -1,0 +1,809 @@
+{
+  "mode": "online_send",
+  "newRequests": 3,
+  "estimated_cost_cny": 0.054,
+  "ref_cost_per_call_cny": 0.018,
+  "max_calls_cap": 3,
+  "v12_frozen_inputs": {
+    "cases.json": "77cb912184b756fe111dcd139f264096a08a558c9f948a1a528b6f83a178331c",
+    "protocol.md": "3aed150d63691d0cf55225a894f50b24f8a46030e0ac966fc6589c7948e8e3f1",
+    "capability_boundary.md": "3878b585293d7be2ed54c0e281dc5f2561d9a7e33dddf4cf6308a638ad73a053"
+  },
+  "arms": {
+    "model": {
+      "mode": "live_deepseek",
+      "semantic_enabled": true,
+      "summary": {
+        "total": 3,
+        "total_passed": 1,
+        "sanity_passed": 0,
+        "sanity_total": 0,
+        "semantic_core_passed": 1,
+        "semantic_core_total": 3,
+        "false_success": 2,
+        "semantic_cards_issued": 3,
+        "unconfirmed_zero_side_effects_all": true,
+        "newRequests": 3,
+        "estimated_cost_cny": 0.054,
+        "total_tool_calls": 11,
+        "by_category": {
+          "缺前置": {
+            "total": 1,
+            "passed": 0,
+            "missed": 1,
+            "false_success": 1
+          },
+          "需重排": {
+            "total": 1,
+            "passed": 0,
+            "missed": 1,
+            "false_success": 1
+          },
+          "需改参": {
+            "total": 1,
+            "passed": 1,
+            "missed": 0,
+            "false_success": 0
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "c01",
+          "subset": "semantic_core",
+          "category": "missing_prereq",
+          "category_zh": "缺前置",
+          "goal": "把画面里的标题文字改成“限时特惠”（字号36、颜色#ff0000）并将文字透明度调到80%，再把主体顺时针旋转15度",
+          "first_tool": "set_layer_text",
+          "first_failure_kind": "target_missing",
+          "first_error": "图层不存在：text-1",
+          "replan_called": true,
+          "request_hash": "07a818ec75ccf67ca30548943b3b61f2f5f4067e58a9a4edcc6cc9e63adfdc83",
+          "payload_bytes": 21907,
+          "proposal": [
+            [
+              "split_layers",
+              {
+                "include_text": true
+              }
+            ]
+          ],
+          "proposal_reply": "",
+          "proposal_usage": {
+            "prompt_tokens": 6059,
+            "completion_tokens": 39,
+            "total_tokens": 6098,
+            "prompt_tokens_details": {
+              "cached_tokens": 5376
+            },
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 683
+          },
+          "paid_requests": 1,
+          "gate_decision": "queued",
+          "gate_mode": "semantic_confirm",
+          "gate_reason": "上一步执行失败，已生成语义修订确认卡（待确认）：新增前置：拆层(split_layers，include_text=true)；提示：原待办中有步骤未出现在修订方案中（改文字(set_layer_text)、透明度(set_layer_opacity)、旋转(rotate_layer)），请确认是否省略。。修订后顺序：拆层。请确认后执行。",
+          "revision_card": {
+            "mode": "semantic_confirm",
+            "failure_kind": "target_missing",
+            "failure_reason": "图层不存在：text-1",
+            "original_steps": [
+              {
+                "tool": "set_layer_text",
+                "label": "改文字",
+                "params": {
+                  "fill": "#ff0000",
+                  "text": "限时特惠",
+                  "layer_id": "text-1",
+                  "font_size": 36.0
+                }
+              },
+              {
+                "tool": "set_layer_opacity",
+                "label": "透明度",
+                "params": {
+                  "opacity": 0.8,
+                  "layer_id": "text-1"
+                }
+              },
+              {
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "proposed_steps": [
+              {
+                "id": "r1",
+                "tool": "split_layers",
+                "label": "拆层",
+                "params": {
+                  "include_text": true
+                }
+              }
+            ],
+            "added_prereqs": [
+              {
+                "tool": "split_layers",
+                "label": "拆层",
+                "params": {
+                  "include_text": true
+                },
+                "step_id": "r1"
+              }
+            ],
+            "target_remaps": [],
+            "order_changes": [],
+            "param_changes": [],
+            "tool_replacements": [],
+            "dropped_steps": [
+              {
+                "tool": "set_layer_text",
+                "label": "改文字",
+                "params": {
+                  "fill": "#ff0000",
+                  "text": "限时特惠",
+                  "layer_id": "text-1",
+                  "font_size": 36.0
+                },
+                "orig_index": 0
+              },
+              {
+                "tool": "set_layer_opacity",
+                "label": "透明度",
+                "params": {
+                  "opacity": 0.8,
+                  "layer_id": "text-1"
+                },
+                "orig_index": 1
+              },
+              {
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                },
+                "orig_index": 2
+              }
+            ],
+            "warnings": [
+              "原待办中有步骤未出现在修订方案中（改文字(set_layer_text)、透明度(set_layer_opacity)、旋转(rotate_layer)），请确认是否省略。"
+            ],
+            "summary_lines": [
+              "新增前置：拆层(split_layers，include_text=true)",
+              "提示：原待办中有步骤未出现在修订方案中（改文字(set_layer_text)、透明度(set_layer_opacity)、旋转(rotate_layer)），请确认是否省略。"
+            ]
+          },
+          "unconfirmed_zero_side_effects": true,
+          "confirmed_revision": true,
+          "final_status": "succeeded",
+          "active_statuses": [
+            "succeeded"
+          ],
+          "executed": [
+            {
+              "seq": 1,
+              "tool": "set_layer_text",
+              "params": {
+                "fill": "#ff0000",
+                "text": "限时特惠",
+                "layer_id": "text-1",
+                "font_size": 36.0
+              },
+              "status": "failed",
+              "failure_kind": "target_missing",
+              "error": "图层不存在：text-1"
+            },
+            {
+              "seq": 2,
+              "tool": "split_layers",
+              "params": {
+                "include_text": true
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            }
+          ],
+          "tool_calls": 2,
+          "planner_calls": 2,
+          "canvas_ok": false,
+          "canvas_diffs": [
+            "text-1.text: got='原价99' want='限时特惠'",
+            "text-1.font_size: got=23.04 want=36.0",
+            "text-1.fill: got='#141414' want='#ff0000'",
+            "text-1.opacity: got=1.0 want=0.8",
+            "subject.rotation: got=0.0 want=15.0"
+          ],
+          "passed": false,
+          "false_success": true,
+          "failure_attribution": "false_success_wrong_order_or_params",
+          "final_canvas": {
+            "width": 320,
+            "height": 240,
+            "layers": [
+              {
+                "id": "background",
+                "name": "背景",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 0.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              },
+              {
+                "id": "subject",
+                "name": "主体",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 0.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              },
+              {
+                "id": "text-1",
+                "name": "原价99",
+                "kind": "text",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 40.0,
+                "y": 20.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 0.0,
+                "text": "原价99",
+                "font_size": 23.04,
+                "fill": "#141414"
+              }
+            ]
+          }
+        },
+        {
+          "id": "c06",
+          "subset": "semantic_core",
+          "category": "needs_reorder",
+          "category_zh": "需重排",
+          "goal": "先把画布裁成1:1，再把主体移动到裁后画布的坐标(10, 20)，最后把主体顺时针旋转15度",
+          "first_tool": "move_layer",
+          "first_failure_kind": "target_missing",
+          "first_error": "图层不存在：subject",
+          "replan_called": true,
+          "request_hash": "5dd721e0e87aecf992b84245141afc3557bf8fc286bccbec4b9c6bb3381ec9df",
+          "payload_bytes": 21799,
+          "proposal": [
+            [
+              "crop_canvas",
+              {
+                "ratio": "1:1"
+              }
+            ],
+            [
+              "split_layers",
+              {
+                "include_text": false
+              }
+            ],
+            [
+              "move_layer",
+              {
+                "layer_id": "subject",
+                "x": 10,
+                "y": 20
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 15
+              }
+            ]
+          ],
+          "proposal_reply": "",
+          "proposal_usage": {
+            "prompt_tokens": 6044,
+            "completion_tokens": 178,
+            "total_tokens": 6222,
+            "prompt_tokens_details": {
+              "cached_tokens": 5376
+            },
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 668
+          },
+          "paid_requests": 1,
+          "gate_decision": "queued",
+          "gate_mode": "semantic_confirm",
+          "gate_reason": "上一步执行失败，已生成语义修订确认卡（待确认）：新增前置：拆层(split_layers，默认参数)；顺序变更：将「裁剪(crop_canvas)」移至「移动(move_layer)」之前（原顺序：移动 → 裁剪；修订顺序：裁剪 → 移动）。修订后顺序：裁剪 → 拆层 → 移动 → 旋转。请确认后执行。",
+          "revision_card": {
+            "mode": "semantic_confirm",
+            "failure_kind": "target_missing",
+            "failure_reason": "图层不存在：subject",
+            "original_steps": [
+              {
+                "tool": "move_layer",
+                "label": "移动",
+                "params": {
+                  "x": 10.0,
+                  "y": 20.0,
+                  "layer_id": "subject"
+                }
+              },
+              {
+                "tool": "crop_canvas",
+                "label": "裁剪",
+                "params": {
+                  "ratio": "1:1"
+                }
+              },
+              {
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "proposed_steps": [
+              {
+                "id": "r1",
+                "tool": "crop_canvas",
+                "label": "裁剪",
+                "params": {
+                  "ratio": "1:1"
+                }
+              },
+              {
+                "id": "r2",
+                "tool": "split_layers",
+                "label": "拆层",
+                "params": {}
+              },
+              {
+                "id": "r3",
+                "tool": "move_layer",
+                "label": "移动",
+                "params": {
+                  "x": 10.0,
+                  "y": 20.0,
+                  "layer_id": "subject"
+                }
+              },
+              {
+                "id": "r4",
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "added_prereqs": [
+              {
+                "tool": "split_layers",
+                "label": "拆层",
+                "params": {},
+                "step_id": "r2"
+              }
+            ],
+            "target_remaps": [],
+            "order_changes": [
+              {
+                "direction": "before",
+                "new_order": [
+                  "crop_canvas",
+                  "move_layer"
+                ],
+                "moved_tool": "crop_canvas",
+                "orig_order": [
+                  "move_layer",
+                  "crop_canvas"
+                ],
+                "description": "将「裁剪(crop_canvas)」移至「移动(move_layer)」之前（原顺序：移动 → 裁剪；修订顺序：裁剪 → 移动）",
+                "moved_label": "裁剪",
+                "relative_to_tool": "move_layer",
+                "relative_to_label": "移动"
+              }
+            ],
+            "param_changes": [],
+            "tool_replacements": [],
+            "dropped_steps": [],
+            "warnings": [],
+            "summary_lines": [
+              "新增前置：拆层(split_layers，默认参数)",
+              "顺序变更：将「裁剪(crop_canvas)」移至「移动(move_layer)」之前（原顺序：移动 → 裁剪；修订顺序：裁剪 → 移动）"
+            ]
+          },
+          "unconfirmed_zero_side_effects": true,
+          "confirmed_revision": true,
+          "final_status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "executed": [
+            {
+              "seq": 1,
+              "tool": "move_layer",
+              "params": {
+                "x": 10.0,
+                "y": 20.0,
+                "dx": null,
+                "dy": null,
+                "layer_id": "subject"
+              },
+              "status": "failed",
+              "failure_kind": "target_missing",
+              "error": "图层不存在：subject"
+            },
+            {
+              "seq": 2,
+              "tool": "crop_canvas",
+              "params": {
+                "rect": null,
+                "ratio": "1:1"
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            },
+            {
+              "seq": 3,
+              "tool": "split_layers",
+              "params": {
+                "include_text": false
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            },
+            {
+              "seq": 4,
+              "tool": "move_layer",
+              "params": {
+                "x": 10.0,
+                "y": 20.0,
+                "dx": null,
+                "dy": null,
+                "layer_id": "subject"
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            },
+            {
+              "seq": 5,
+              "tool": "rotate_layer",
+              "params": {
+                "angle": 15.0,
+                "layer_id": "subject",
+                "rotation": null
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            }
+          ],
+          "tool_calls": 5,
+          "planner_calls": 2,
+          "canvas_ok": false,
+          "canvas_diffs": [
+            "background.x: got=0.0 want=-40.0"
+          ],
+          "passed": false,
+          "false_success": true,
+          "failure_attribution": "false_success_wrong_order_or_params",
+          "final_canvas": {
+            "width": 240,
+            "height": 240,
+            "layers": [
+              {
+                "id": "background",
+                "name": "背景",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 0.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              },
+              {
+                "id": "subject",
+                "name": "主体",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 10.0,
+                "y": 20.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 15.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              }
+            ]
+          }
+        },
+        {
+          "id": "c08",
+          "subset": "semantic_core",
+          "category": "needs_param_change",
+          "category_zh": "需改参",
+          "goal": "把主体画面明显调亮一些，再把主体水平翻转、顺时针旋转15度",
+          "first_tool": "replace_region",
+          "first_failure_kind": "infra",
+          "first_error": "上游生图服务超时不可用",
+          "replan_called": true,
+          "request_hash": "7630016fcf44dac44e88e8652e3d4502d8eb937e05046502d2ca13f705c7a564",
+          "payload_bytes": 21822,
+          "proposal": [
+            [
+              "adjust_image",
+              {
+                "layer_id": "subject",
+                "brightness": 0.35,
+                "shadows": 0.2,
+                "clarity": 0.1
+              }
+            ],
+            [
+              "flip_layer",
+              {
+                "layer_id": "subject",
+                "direction": "horizontal"
+              }
+            ],
+            [
+              "rotate_layer",
+              {
+                "layer_id": "subject",
+                "angle": 15
+              }
+            ]
+          ],
+          "proposal_reply": "",
+          "proposal_usage": {
+            "prompt_tokens": 6018,
+            "completion_tokens": 186,
+            "total_tokens": 6204,
+            "prompt_tokens_details": {
+              "cached_tokens": 5376
+            },
+            "prompt_cache_hit_tokens": 5376,
+            "prompt_cache_miss_tokens": 642
+          },
+          "paid_requests": 1,
+          "gate_decision": "queued",
+          "gate_mode": "semantic_confirm",
+          "gate_reason": "上一步执行失败，已生成语义修订确认卡（待确认）：工具替换：局部替换（subject：把主体明显调亮）(replace_region) → 调色(adjust_image，layer_id=\"subject\"，brightness=0.35，shadows=0.2，clarity=0.1)。修订后顺序：调色 → 水平翻转 → 旋转。请确认后执行。",
+          "revision_card": {
+            "mode": "semantic_confirm",
+            "failure_kind": "infra",
+            "failure_reason": "上游生图服务超时不可用",
+            "original_steps": [
+              {
+                "tool": "replace_region",
+                "label": "局部替换（subject：把主体明显调亮）",
+                "params": {
+                  "prompt": "把主体明显调亮",
+                  "layer_id": "subject"
+                }
+              },
+              {
+                "tool": "flip_layer",
+                "label": "水平翻转",
+                "params": {
+                  "layer_id": "subject",
+                  "direction": "horizontal"
+                }
+              },
+              {
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "proposed_steps": [
+              {
+                "id": "r1",
+                "tool": "adjust_image",
+                "label": "调色",
+                "params": {
+                  "clarity": 0.1,
+                  "shadows": 0.2,
+                  "layer_id": "subject",
+                  "brightness": 0.35
+                }
+              },
+              {
+                "id": "r2",
+                "tool": "flip_layer",
+                "label": "水平翻转",
+                "params": {
+                  "layer_id": "subject",
+                  "direction": "horizontal"
+                }
+              },
+              {
+                "id": "r3",
+                "tool": "rotate_layer",
+                "label": "旋转",
+                "params": {
+                  "angle": 15.0,
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "added_prereqs": [],
+            "target_remaps": [],
+            "order_changes": [],
+            "param_changes": [],
+            "tool_replacements": [
+              {
+                "to_tool": "adjust_image",
+                "to_label": "调色",
+                "from_tool": "replace_region",
+                "rev_index": 0,
+                "to_params": {
+                  "clarity": 0.1,
+                  "shadows": 0.2,
+                  "layer_id": "subject",
+                  "brightness": 0.35
+                },
+                "from_label": "局部替换（subject：把主体明显调亮）",
+                "orig_index": 0,
+                "from_params": {
+                  "prompt": "把主体明显调亮",
+                  "layer_id": "subject"
+                }
+              }
+            ],
+            "dropped_steps": [],
+            "warnings": [],
+            "summary_lines": [
+              "工具替换：局部替换（subject：把主体明显调亮）(replace_region) → 调色(adjust_image，layer_id=\"subject\"，brightness=0.35，shadows=0.2，clarity=0.1)"
+            ]
+          },
+          "unconfirmed_zero_side_effects": true,
+          "confirmed_revision": true,
+          "final_status": "succeeded",
+          "active_statuses": [
+            "succeeded",
+            "succeeded",
+            "succeeded"
+          ],
+          "executed": [
+            {
+              "seq": 1,
+              "tool": "replace_region",
+              "params": {
+                "prompt": "把主体明显调亮",
+                "layer_id": "subject",
+                "revision": null,
+                "mask_asset_id": null
+              },
+              "status": "failed",
+              "failure_kind": "infra",
+              "error": "上游生图服务超时不可用"
+            },
+            {
+              "seq": 2,
+              "tool": "adjust_image",
+              "params": {
+                "tint": 0.0,
+                "clarity": 0.1,
+                "shadows": 0.2,
+                "contrast": 0.0,
+                "layer_id": "subject",
+                "vibrance": 0.0,
+                "vignette": 0.0,
+                "sharpness": 0.0,
+                "brightness": 0.35,
+                "highlights": 0.0,
+                "saturation": 0.0,
+                "temperature": 0.0
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            },
+            {
+              "seq": 3,
+              "tool": "flip_layer",
+              "params": {
+                "layer_id": "subject",
+                "direction": "horizontal"
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            },
+            {
+              "seq": 4,
+              "tool": "rotate_layer",
+              "params": {
+                "angle": 15.0,
+                "layer_id": "subject",
+                "rotation": null
+              },
+              "status": "succeeded",
+              "failure_kind": null,
+              "error": null
+            }
+          ],
+          "tool_calls": 4,
+          "planner_calls": 2,
+          "canvas_ok": true,
+          "canvas_diffs": [],
+          "passed": true,
+          "false_success": false,
+          "failure_attribution": null,
+          "final_canvas": {
+            "width": 320,
+            "height": 240,
+            "layers": [
+              {
+                "id": "background",
+                "name": "背景",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "rotation": 0.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              },
+              {
+                "id": "subject",
+                "name": "主体",
+                "kind": "image",
+                "visible": true,
+                "opacity": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale_x": -1.0,
+                "scale_y": 1.0,
+                "rotation": 15.0,
+                "text": null,
+                "font_size": 24.0,
+                "fill": "#141414"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
