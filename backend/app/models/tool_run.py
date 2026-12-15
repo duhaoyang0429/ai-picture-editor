@@ -41,6 +41,8 @@ class ToolRun(UUIDBase):
     params: Mapped[dict] = mapped_column(JSONB, default=dict)
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    failure_kind: Mapped[str | None] = mapped_column(String(32), default=None)
     retries: Mapped[int] = mapped_column(default=0)
     started_at: Mapped[datetime | None] = mapped_column(TIMESTAMPTZ, default=None)
+    recorded_at: Mapped[datetime | None] = mapped_column(TIMESTAMPTZ, default=None)
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMPTZ, default=None)

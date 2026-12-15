@@ -31,6 +31,7 @@ agent = [
     "langgraph-checkpoint-postgres",
     "langchain-core",
     "langchain-openai",
+    "jsonschema>=4.26.0",
 ]
 
 [dependency-groups]

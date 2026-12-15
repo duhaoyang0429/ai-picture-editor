@@ -10,8 +10,5 @@ async def run_tool(_: dict, run_id: uuid.UUID) -> None:
             run = await runs.load(session, run_id)
         except runs.RunNotFound:
             return
-        # 队列重投或 worker 重启后的重复消费不应二次扣费
-        if run.status.is_terminal:
-            return
-
+        # 领取执行权、崩溃后回执核验与已落库终态的幂等补偿统一由 tools.execute 处理
         await tools.execute(session, run)

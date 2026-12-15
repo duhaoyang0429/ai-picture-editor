@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import uuid
 
@@ -5,9 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from app import agent
+from app import agent, events
 from app.agent import plan as plan_mod
 from app.agent import reflection
+from app.agent.graph import spoken
 from app.layers import Layer, LayerDocument, LayerKind
 from app.models import AgentRun, EditSession, ToolRun
 from app.models.tool_run import RunStatus
@@ -104,10 +106,13 @@ async def respond(session: AsyncSession, record: EditSession, goal: str) -> Agen
 
     try:
         document = LayerDocument.model_validate(record.document)
+        context = await describe(session, record)
+        history = await memory_of(session, record)
+        await session.commit()
         result = await agent.run(
             goal,
-            await describe(session, record),
-            await memory_of(session, record),
+            context,
+            history,
             document=document,
         )
         reply, steps, error = result.reply, result.plan, result.error
@@ -201,6 +206,16 @@ async def confirm(session: AsyncSession, record: EditSession, turn_id: uuid.UUID
     waiting = [step for step in steps if step["status"] == plan_mod.WAITING]
     if turn.status is not RunStatus.QUEUED and not waiting:
         raise CannotConfirm
+    for step in steps:
+        if step["status"] == plan_mod.PENDING and step.get("recovery_canvas"):
+            await session.refresh(record)
+            if step["recovery_canvas"] != _canvas_key(
+                LayerDocument.model_validate(record.document)
+            ):
+                step["status"] = plan_mod.FAILED
+                error = "确认前画布已变化，请核对目标后重新发起编辑。"
+                await _stop_on_failure(session, turn, steps, error, reply=error)
+                return turn
     for step in waiting:
         step["status"] = plan_mod.PENDING
         step["approved"] = True
@@ -215,11 +230,23 @@ async def cancel(session: AsyncSession, record: EditSession, turn_id: uuid.UUID)
     turn = await _get(session, record, turn_id)
     if turn.status.is_terminal:
         raise CannotCancel
-    turn.plan = plan_mod.cancel_remaining(_copy(turn.plan))
-    await _cancel_queued_runs(session, turn.plan)
+    steps = plan_mod.cancel_remaining(_copy(turn.plan))
+    canceled_runs = await _sync_or_cancel_runs(session, steps)
+    has_cancel_effect = any(
+        not step.get("superseded")
+        and (step["status"] == plan_mod.CANCELED or step.get("cancel_requested"))
+        for step in steps
+    )
+    if not has_cancel_effect:
+        await session.rollback()
+        raise CannotCancel
+
+    turn.plan = steps
     _touch(turn)
-    turn.status = RunStatus(plan_mod.settle(turn.plan))
+    turn.status = RunStatus(plan_mod.settle(steps))
     await session.commit()
+    for canceled_run in canceled_runs:
+        await events.publish(canceled_run.id, runs.snapshot(canceled_run))
     await session.refresh(turn)
     return turn
 
@@ -227,9 +254,42 @@ async def cancel(session: AsyncSession, record: EditSession, turn_id: uuid.UUID)
 async def retry(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
     turn = await _get(session, record, turn_id)
     steps = _copy(turn.plan)
-    failed = next((step for step in reversed(steps) if step["status"] == plan_mod.FAILED), None)
-    if failed is None:
+    if turn.status is not RunStatus.FAILED:
         raise CannotRetry
+    failed = next(
+        (s for s in steps if not s.get("superseded") and s["status"] == plan_mod.FAILED),
+        None,
+    )
+    if not failed or not failed.get("run_id"):
+        raise CannotRetry
+    run = await session.get(ToolRun, uuid.UUID(failed["run_id"]), populate_existing=True)
+    if (
+        run is None
+        or run.session_id != record.id
+        or run.user_id != turn.user_id
+        or run.status is not RunStatus.FAILED
+        or run.result
+        or run.tool != failed["tool"]
+        or run.params != failed["params"]
+    ):
+        raise CannotRetry
+
+    # 明确的供应商异常允许用户重试。确定性缺层须看到原 ID 重新出现。
+    # 无分类的旧失败记录不能证明写入未发生。
+    kind = failed.get("failure_kind")
+    if kind == FailureKind.TARGET_MISSING:
+        await session.refresh(record)
+        doc = LayerDocument.model_validate(record.document)
+        if not any(layer.id == run.params.get("layer_id") for layer in doc.layers):
+            raise CannotRetry
+    elif kind != FailureKind.INFRA:
+        raise CannotRetry
+
+    # 只恢复因本次失败而未执行的尾步，不复活用户主动取消的步骤。
+    for step in steps:
+        if step.pop("blocked_by", None) == failed["run_id"] and not step.get("superseded"):
+            step["status"] = plan_mod.PENDING
+    failed.pop("failure_kind", None)
     failed["run_id"] = None
     failed["status"] = plan_mod.PENDING
     turn.plan = steps
@@ -247,20 +307,53 @@ async def continue_plan(
     if run.session_id is None:
         return
     turn = await _turn_of_run(session, run)
-    if turn is None:
+    if turn is None or turn.status is not RunStatus.RUNNING:
         return
 
     steps = _copy(turn.plan)
-    for step in steps:
-        if step.get("run_id") == str(run.id):
-            step["status"] = run.status.value
-    turn.plan = steps
-    _touch(turn)
-    if run.status is RunStatus.FAILED and await _reflect(
-        session, turn, run, steps, failure_kind
+    step = next((s for s in steps if s.get("run_id") == str(run.id)), None)
+    if (
+        step is None
+        or step.get("superseded")
+        or step["status"] not in {plan_mod.QUEUED, plan_mod.RUNNING}
     ):
         return
-    # 先不落库：同步的下一步（如翻转）跟这次一起提交，前端不会捞到「上一步完了、下一步还没开始」
+    # 只消费当前执行记录的终态。旧回调不能替用户确认，也不能改写修订计划。
+    await session.refresh(run)
+    if not run.status.is_terminal or run.tool != step["tool"] or run.user_id != turn.user_id:
+        return
+    if failure_kind is None and run.failure_kind:
+        failure_kind = FailureKind(run.failure_kind)
+
+    if (
+        step.get("cancel_requested")
+        or run.status is RunStatus.CANCELED
+        or any(s["status"] == plan_mod.CANCELED and not s.get("superseded") for s in steps)
+    ):
+        step["status"] = (
+            plan_mod.CANCELED
+            if (
+                run.status is RunStatus.CANCELED
+                or (run.status is RunStatus.FAILED and step.get("cancel_requested"))
+            )
+            else run.status.value
+        )
+        steps = plan_mod.cancel_remaining(steps)
+        turn.plan = steps
+        turn.status = RunStatus(plan_mod.settle(steps))
+        _touch(turn)
+        await session.commit()
+        return
+
+    if run.status is RunStatus.FAILED:
+        await _reflect(session, turn, run, failure_kind)
+        return
+
+    step["status"] = run.status.value
+    turn.plan = steps
+    _touch(turn)
+    # 先 flush 不提交：同步下一步跟这次一起落库，前端不会看到中间断层
+    await session.flush()
     await _advance(session, turn)
 
 
@@ -281,6 +374,13 @@ async def _stop_on_failure(
     error: str,
     reply: str | None = None,
 ) -> bool:
+    failed = next(
+        (s for s in steps if s["status"] == plan_mod.FAILED and not s.get("superseded")), None
+    )
+    if failed and failed.get("run_id"):
+        for step in steps:
+            if step["status"] in {plan_mod.PENDING, plan_mod.WAITING}:
+                step["blocked_by"] = failed["run_id"]
     steps = plan_mod.cancel_remaining(steps)
     turn.plan = steps
     if reply is not None:
@@ -293,121 +393,430 @@ async def _stop_on_failure(
     return True
 
 
+def _canvas_key(document: LayerDocument) -> str:
+    # undo/redo 可复用修订号。按实际图层文档核对等待确认期间的画布。
+    return hashlib.sha256(document.model_dump_json().encode()).hexdigest()
+
+
 async def _reflect(
     session: AsyncSession,
     turn: AgentRun,
     run: ToolRun,
-    steps: list[dict],
     failure_kind: FailureKind | None,
 ) -> bool:
-    """失败后仅对明确可恢复的错误自动重规划一次；返回是否已接管本次推进。"""
+    """失败后仅对明确可恢复的错误自动重规划一次；调用模型前释放行锁，返回后重新加锁核对并发取消。"""
+    turn_id = turn.id
+    run_id_str = str(run.id)
     error = run.error or "执行失败，请重试"
-    if any(step.get("replanned") for step in steps) or failure_kind not in reflection.REPLAN_KINDS:
+    steps = _copy(turn.plan)
+    failed = next((step for step in steps if step.get("run_id") == run_id_str), None)
+    if (
+        failed is None
+        or failed.get("superseded")
+        or failed["status"] not in {plan_mod.QUEUED, plan_mod.RUNNING}
+    ):
+        await session.commit()
+        return False
+
+    if failed.get("cancel_requested"):
+        failed["status"] = plan_mod.CANCELED
+        steps = plan_mod.cancel_remaining(steps)
+        turn.plan = steps
+        turn.status = RunStatus(plan_mod.settle(steps))
+        _touch(turn)
+        await session.commit()
+        return True
+
+    if (
+        run.result
+        or any(step.get("replanned") for step in steps)
+        or any(s["status"] == plan_mod.CANCELED and not s.get("superseded") for s in steps)
+    ):
+        failed["status"] = plan_mod.FAILED
+        failed["failure_kind"] = failure_kind
         return await _stop_on_failure(session, turn, steps, error)
 
-    failed = next((step for step in steps if step.get("run_id") == str(run.id)), None)
-    if failed is None:
-        return False
-    try:
-        record = await sessions.load(session, turn.session_id)
-    except sessions.SessionNotFound:
-        return False
+    in_fast_kinds = failure_kind in reflection.REPLAN_KINDS
+    if not in_fast_kinds and (
+        not reflection.SEMANTIC_CONFIRM_ENABLED
+        or failure_kind not in reflection.SEMANTIC_REPLAN_KINDS
+    ):
+        failed["status"] = plan_mod.FAILED
+        failed["failure_kind"] = failure_kind
+        return await _stop_on_failure(session, turn, steps, error)
 
-    remaining = [step["tool"] for step in steps if step["status"] == plan_mod.PENDING]
     try:
-        reply, revised = await agent.revise(
-            turn.goal,
-            await describe(session, record),
-            await memory_of(session, record),
-            failed,
+        record = await sessions.load_fresh(session, turn.session_id)
+    except sessions.SessionNotFound:
+        failed["status"] = plan_mod.FAILED
+        failed["failure_kind"] = failure_kind
+        return await _stop_on_failure(session, turn, steps, error)
+
+    remaining_snapshot = [
+        dict(s)
+        for s in steps
+        if s["status"] in {plan_mod.PENDING, plan_mod.WAITING} and not s.get("superseded")
+    ]
+    pre_document = LayerDocument.model_validate(record.document)
+    semantic_eligible = reflection.can_enter_semantic_channel(
+        failure_kind,
+        failed,
+        remaining_snapshot,
+        pre_document,
+        error=error,
+        goal=turn.goal,
+    )
+    if not in_fast_kinds and not semantic_eligible:
+        failed["status"] = plan_mod.FAILED
+        failed["failure_kind"] = failure_kind
+        return await _stop_on_failure(session, turn, steps, error)
+
+    remaining_tools = [s["tool"] for s in remaining_snapshot]
+    goal = turn.goal
+    context = await describe(session, record)
+    history = await memory_of(session, record)
+    failed_snapshot = dict(failed)
+    semantic_notice = (
+        reflection.semantic_revise_notice(
+            goal,
+            failed_snapshot,
             error,
-            remaining,
+            remaining_snapshot,
+            failure_kind=failure_kind,
         )
+        if semantic_eligible
+        else None
+    )
+    # 释放 AgentRun 行锁与数据库事务后再请求规划模型；若此时崩溃，重投仍可从 running/queued 步骤恢复
+    await session.commit()
+
+    replan_failed = False
+    reply, revised = "", []
+    try:
+        if semantic_notice is not None:
+            reply, revised = await agent.revise(
+                goal,
+                context,
+                history,
+                failed_snapshot,
+                error,
+                remaining_tools,
+                notice=semantic_notice,
+            )
+        else:
+            reply, revised = await agent.revise(
+                goal,
+                context,
+                history,
+                failed_snapshot,
+                error,
+                remaining_tools,
+            )
     except Exception:
-        logger.exception("自动重规划异常 turn_id=%s", turn.id)
+        logger.exception("自动重规划异常 turn_id=%s", turn_id)
+        replan_failed = True
+
+    locked = await _lock_turn(session, turn_id)
+    if locked is None:
+        return True
+    turn = locked
+    steps = _copy(turn.plan)
+    failed = next((step for step in steps if step.get("run_id") == run_id_str), None)
+    if (
+        failed is None
+        or failed.get("superseded")
+        or failed["status"] not in {plan_mod.QUEUED, plan_mod.RUNNING}
+    ):
+        await session.commit()
+        return True
+
+    if (
+        turn.status is not RunStatus.RUNNING
+        or failed.get("cancel_requested")
+        or any(s["status"] == plan_mod.CANCELED and not s.get("superseded") for s in steps)
+    ):
+        failed["status"] = plan_mod.CANCELED
+        steps = plan_mod.cancel_remaining(steps)
+        turn.plan = steps
+        turn.status = RunStatus(plan_mod.settle(steps))
+        _touch(turn)
+        await session.commit()
+        await session.refresh(turn)
+        return True
+
+    failed["status"] = plan_mod.FAILED
+    failed["failure_kind"] = failure_kind
+    if replan_failed or any(step.get("replanned") for step in steps):
         return await _stop_on_failure(session, turn, steps, error)
 
     failed["replanned"] = True
     if not revised:
         return await _stop_on_failure(session, turn, steps, error, reply=reply)
 
+    try:
+        record = await sessions.load_fresh(session, turn.session_id)
+    except sessions.SessionNotFound:
+        return await _stop_on_failure(session, turn, steps, error)
+
+    remaining = [
+        s
+        for s in steps
+        if s["status"] in {plan_mod.PENDING, plan_mod.WAITING} and not s.get("superseded")
+    ]
     document = LayerDocument.model_validate(record.document)
-    rejection = reflection.check_runtime_replan(failed, revised, remaining, document)
-    if rejection is not None:
+    original_pending = [failed, *remaining]
+
+    # Tier 1：确定性快路径（完全沿用 1.1 轮 B 行为，零退化）
+    rejection: str | None = None
+    if failure_kind in reflection.REPLAN_KINDS:
+        det_revised = _copy(revised)
+        rejection = reflection.check_runtime_replan(
+            failed, det_revised, remaining, document, goal=turn.goal
+        )
+        if rejection is None:
+            det_revised = await _inherit_selection(session, record, failed, steps, det_revised)
+            needs_card = plan_mod.needs_confirm(det_revised)
+            if needs_card:
+                det_revised[0]["recovery_canvas"] = _canvas_key(document)
+                det_revised[0]["recovery_mode"] = "deterministic"
+                det_revised[0]["recovery_diff"] = reflection.build_revision_diff(
+                    original_pending,
+                    det_revised,
+                    mode="deterministic",
+                    document=document,
+                    failure_kind=failure_kind,
+                    failure_reason=error,
+                )
+            steps = plan_mod.supersede_replaced(steps, failed["id"])
+            turn.plan = steps + det_revised
+            turn.reply = f"上一步没有成功，已重新规划。{spoken('', det_revised)}"
+            turn.error = None
+            turn.status = RunStatus.QUEUED if needs_card else RunStatus.RUNNING
+            _touch(turn)
+            await session.commit()
+            if turn.status is RunStatus.RUNNING:
+                await _advance(session, turn)
+            return True
+
+    # Tier 2：受控语义确认卡通道（仅在超出确定性可解域且通过 Schema/安全校验时挂起待用户确认）
+    if not reflection.can_enter_semantic_channel(
+        failure_kind, failed, remaining, document, error=error, goal=turn.goal
+    ):
+        reason = rejection or "当前失败不支持自动语义重规划，已停止执行。"
+        return await _stop_on_failure(session, turn, steps, f"{error}。{reason}", reply=reason)
+
+    succeeded_count = sum(
+        1 for s in steps if not s.get("superseded") and s["status"] == plan_mod.SUCCEEDED
+    )
+    sem_rejection = reflection.validate_semantic_replan(
+        failed,
+        revised,
+        remaining,
+        document,
+        failure_kind=failure_kind,
+        goal=turn.goal,
+        succeeded_count=succeeded_count,
+    )
+    if sem_rejection is not None:
         return await _stop_on_failure(
-            session, turn, steps, f"{error}。{rejection}", reply=rejection
+            session, turn, steps, f"{error}。{sem_rejection}", reply=sem_rejection
         )
 
     revised = await _inherit_selection(session, record, failed, steps, revised)
+    diff = reflection.build_revision_diff(
+        original_pending,
+        revised,
+        mode="semantic_confirm",
+        document=document,
+        failure_kind=failure_kind,
+        failure_reason=error,
+    )
+    revised[0]["recovery_canvas"] = _canvas_key(document)
+    revised[0]["recovery_mode"] = "semantic_confirm"
+    revised[0]["recovery_diff"] = diff
     steps = plan_mod.supersede_replaced(steps, failed["id"])
     turn.plan = steps + revised
-    turn.reply = f"上一步没有成功，已重新规划。{reply}"
+    turn.reply = reflection.format_revision_reply(diff, revised)
     turn.error = None
-    turn.status = RunStatus.QUEUED if plan_mod.needs_confirm(revised) else RunStatus.RUNNING
+    # fail-closed 默认：语义修订一律以待确认状态挂起（含单步），未确认绝不自动执行
+    turn.status = RunStatus.QUEUED
     _touch(turn)
     await session.commit()
-    if turn.status is RunStatus.RUNNING:
-        await _advance(session, turn)
     return True
 
 
 async def _advance(session: AsyncSession, turn: AgentRun) -> AgentRun:
-    steps = _copy(turn.plan)
-    progressed = True
-    while progressed:
-        progressed = False
-        for step in plan_mod.ready(steps):
-            if spec_of(step["tool"]).needs_approval and not step.get("approved"):
-                step["status"] = plan_mod.WAITING
+    turn_id = turn.id
+    while True:
+        locked = await _lock_turn(session, turn_id)
+        if locked is None:
+            return turn
+        turn = locked
+        if turn.status is not RunStatus.RUNNING:
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+
+        steps = _copy(turn.plan)
+        next_step: dict | None = None
+        for candidate in plan_mod.ready(steps):
+            if spec_of(candidate["tool"]).needs_approval and not candidate.get("approved"):
+                candidate["status"] = plan_mod.WAITING
                 continue
-            run = await tools.create_run(
-                session, turn.user_id, step["tool"], step["params"], turn.session_id
-            )
-            step["run_id"] = str(run.id)
-            step["status"] = run.status.value
+            next_step = candidate
+            break
+
+        if next_step is None:
             turn.plan = steps
-            turn.status = RunStatus.RUNNING
+            turn.status = RunStatus(plan_mod.settle(steps))
+            waiting = any(step["status"] == plan_mod.WAITING for step in steps)
+            if turn.status is RunStatus.QUEUED and waiting:
+                turn.reply = turn.reply or "下一步需要确认后再执行。"
             _touch(turn)
             await session.commit()
+            await session.refresh(turn)
+            return turn
 
-            failure_kind = await tools.dispatch(session, run, notify_plan=False)
-            step["status"] = run.status.value
-            turn.plan = steps
-            _touch(turn)
-            await session.commit()
+        run = await tools.create_run(
+            session,
+            turn.user_id,
+            next_step["tool"],
+            next_step["params"],
+            turn.session_id,
+            commit=False,
+        )
+        run_id_str = str(run.id)
+        next_step["run_id"] = run_id_str
+        next_step["status"] = run.status.value
+        turn.plan = steps
+        turn.status = RunStatus.RUNNING
+        _touch(turn)
+        await session.commit()
+        await session.refresh(run)
 
-            if run.status is RunStatus.FAILED and await _reflect(
-                session, turn, run, steps, failure_kind
-            ):
+        is_queued = spec_of(next_step["tool"]).queued
+        failure_kind = await tools.dispatch(session, run, notify_plan=False)
+        if is_queued:
+            # 队列已接手该步骤。重新读取最新计划，不能用派发前的旧快照覆盖快 worker 回调或并发取消。
+            locked = await _lock_turn(session, turn_id)
+            if locked is None:
+                return turn
+            turn = locked
+            if turn.status is not RunStatus.RUNNING:
+                await session.commit()
                 await session.refresh(turn)
                 return turn
-            progressed = run.status is RunStatus.SUCCEEDED
+            fresh_queued = _copy(turn.plan)
+            has_other_ready = any(
+                not (spec_of(s["tool"]).needs_approval and not s.get("approved"))
+                for s in plan_mod.ready(fresh_queued)
+            )
+            if has_other_ready:
+                continue
+            await session.commit()
+            await session.refresh(turn)
+            return turn
 
-    turn.plan = steps
-    turn.status = RunStatus(plan_mod.settle(steps))
-    waiting = any(step["status"] == plan_mod.WAITING for step in steps)
-    if turn.status is RunStatus.QUEUED and waiting:
-        turn.reply = turn.reply or "下一步需要确认后再执行。"
-    _touch(turn)
-    await session.commit()
-    await session.refresh(turn)
-    return turn
+        # 同步工具返回后重新加锁读取最新计划，避免用派发前的旧副本覆盖执行期间到达的取消请求。
+        locked = await _lock_turn(session, turn_id)
+        if locked is None:
+            return turn
+        turn = locked
+        await session.refresh(run)
+        if failure_kind is None and run.failure_kind:
+            failure_kind = FailureKind(run.failure_kind)
+
+        fresh = _copy(turn.plan)
+        current = next((s for s in fresh if s.get("run_id") == run_id_str), None)
+        if (
+            current is None
+            or current.get("superseded")
+            or current["status"] not in {plan_mod.QUEUED, plan_mod.RUNNING}
+        ):
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+
+        if (
+            current.get("cancel_requested")
+            or turn.status is RunStatus.CANCELED
+            or run.status is RunStatus.CANCELED
+            or any(s["status"] == plan_mod.CANCELED and not s.get("superseded") for s in fresh)
+        ):
+            current["status"] = (
+                plan_mod.CANCELED
+                if (
+                    run.status is RunStatus.CANCELED
+                    or (run.status is RunStatus.FAILED and current.get("cancel_requested"))
+                )
+                else run.status.value
+            )
+            fresh = plan_mod.cancel_remaining(fresh)
+            turn.plan = fresh
+            turn.status = RunStatus(plan_mod.settle(fresh))
+            _touch(turn)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+
+        if run.status is RunStatus.FAILED:
+            await _reflect(session, turn, run, failure_kind)
+            await session.refresh(turn)
+            return turn
+
+        current["status"] = run.status.value
+        turn.plan = fresh
+        _touch(turn)
+        await session.commit()
+        if run.status is not RunStatus.SUCCEEDED:
+            await session.refresh(turn)
+            return turn
 
 
-async def _cancel_queued_runs(session: AsyncSession, steps: list[dict]) -> None:
+async def _sync_or_cancel_runs(session: AsyncSession, steps: list[dict]) -> list[ToolRun]:
+    canceled: list[ToolRun] = []
     for step in steps:
-        if not step.get("run_id") or step["status"] != plan_mod.QUEUED:
+        if step.get("superseded") or not step.get("run_id"):
             continue
-        run = await session.get(ToolRun, uuid.UUID(step["run_id"]))
-        if run is None or run.status is not RunStatus.QUEUED:
+        if step["status"] not in {plan_mod.QUEUED, plan_mod.RUNNING}:
             continue
-        await runs.finish(session, run, status=RunStatus.CANCELED, error="已取消")
-        step["status"] = plan_mod.CANCELED
+        try:
+            run = await runs.lock(session, uuid.UUID(step["run_id"]))
+        except runs.RunNotFound:
+            continue
+        if run.status is RunStatus.QUEUED:
+            await runs.finish(
+                session, run, status=RunStatus.CANCELED, error="已取消", commit=False
+            )
+            step["status"] = plan_mod.CANCELED
+            canceled.append(run)
+        elif run.status is RunStatus.RUNNING:
+            # Worker 已领取时无法撤回在途写入，同步真实运行态并禁止失败后开启新的修订。
+            step["status"] = plan_mod.RUNNING
+            step["cancel_requested"] = True
+        elif run.status is RunStatus.FAILED:
+            step["status"] = plan_mod.CANCELED
+            step["cancel_requested"] = True
+        elif run.status.is_terminal:
+            step["status"] = run.status.value
+    return canceled
+
+
+async def _lock_turn(session: AsyncSession, turn_id: uuid.UUID) -> AgentRun | None:
+    return await session.scalar(
+        select(AgentRun)
+        .where(AgentRun.id == turn_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 async def _get(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
     turn = await session.scalar(
-        select(AgentRun).where(AgentRun.id == turn_id, AgentRun.session_id == record.id)
+        select(AgentRun)
+        .where(AgentRun.id == turn_id, AgentRun.session_id == record.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if turn is None:
         raise TurnNotFound
@@ -415,17 +824,15 @@ async def _get(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -
 
 
 async def _turn_of_run(session: AsyncSession, run: ToolRun) -> AgentRun | None:
-    turns = await session.scalars(
+    return await session.scalar(
         select(AgentRun)
-        .where(AgentRun.session_id == run.session_id)
-        .order_by(AgentRun.created_at.desc())
-        .limit(20)
+        .where(
+            AgentRun.session_id == run.session_id,
+            AgentRun.plan.contains([{"run_id": str(run.id)}]),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    run_id = str(run.id)
-    for turn in turns:
-        if any(step.get("run_id") == run_id for step in turn.plan):
-            return turn
-    return None
 
 
 def _copy(steps: list) -> list[dict]:

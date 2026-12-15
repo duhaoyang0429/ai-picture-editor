@@ -25,6 +25,7 @@ dependencies = [
 
 [package.optional-dependencies]
 agent = [
+    { name = "jsonschema" },
     { name = "langchain-core" },
     { name = "langchain-openai" },
     { name = "langgraph" },
@@ -53,6 +54,7 @@ requires-dist = [
     { name = "boto3" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "jsonschema", marker = "extra == 'agent'", specifier = ">=4.26.0" },
     { name = "langchain-core", marker = "extra == 'agent'" },
     { name = "langchain-openai", marker = "extra == 'agent'" },
     { name = "langgraph", marker = "extra == 'agent'" },

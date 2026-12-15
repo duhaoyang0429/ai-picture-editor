@@ -182,7 +182,7 @@ async def test_existing_selection_is_given_to_the_planner(
 
     turn = await send(signed_in, session["id"], "骨头改成黑色")
 
-    assert "已有选区" not in fake.messages[0].content
+    assert fake.messages[0].content == graph._SYSTEM
     assert "已有选区" in fake.messages[-1].content
     assert [step["tool"] for step in turn["steps"]] == ["replace_region"]
 
@@ -881,7 +881,7 @@ async def test_replan_is_attempted_only_once(signed_in: httpx.AsyncClient, seque
         tool_call("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
         tool_calls(
             ("split_layers", {}),
-            ("replace_region", {"prompt": "改成黑色", "layer_id": "还是不存在的层"}),
+            ("replace_region", {"prompt": "改成黑色", "layer_id": "subject"}),
         ),
     )
     session_id = (await open_session(signed_in, image=scene()))["id"]
@@ -892,10 +892,17 @@ async def test_replan_is_attempted_only_once(signed_in: httpx.AsyncClient, seque
 
     pending = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
     assert pending["status"] == "queued"
-    await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
+    started = (
+        await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
+    ).json()
+    await run_tool({}, uuid.UUID(started["steps"][0]["run_id"]))
+    # 合法恢复后再次撤销拆层，第二次真实缺层不能消耗新的重规划预算。
+    assert (await signed_in.post(f"/api/sessions/{session_id}/undo")).status_code == 200
     finished = await settle(signed_in, session_id)
 
     assert finished["status"] == "failed"
+    assert [s["status"] for s in finished["steps"]] == ["succeeded", "failed"]
+    assert "图层不存在" in finished["error"]
     assert len(planner.calls) == 2
 
 
@@ -928,12 +935,21 @@ async def test_replan_replaces_first_failed_and_second_pending_step(
 
     pending = await settle(signed_in, session_id)
     assert pending["status"] == "queued"
+    assert "旋转" in pending["reply"]
+    assert [s["depends_on"] for s in pending["steps"]] == [[], ["r1"], ["r2"]]
+    assert all(s["run_id"] is None for s in pending["steps"])
     await signed_in.post(f"/api/sessions/{session_id}/messages/{pending['id']}/confirm")
 
     finished = await settle(signed_in, session_id)
     assert finished["status"] == "succeeded"
-    assert [step["tool"] for step in finished["steps"]] == ["split_layers", "replace_region"]
-    assert [step["status"] for step in finished["steps"]] == ["succeeded", "succeeded"]
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+    assert layers(after)["subject"]["transform"]["rotation"] == 10
+    assert [step["tool"] for step in finished["steps"]] == [
+        "split_layers",
+        "replace_region",
+        "rotate_layer",
+    ]
+    assert all(step["status"] == "succeeded" for step in finished["steps"])
 
 
 async def test_replan_supersedes_replaced_pending_steps_and_preserves_succeeded(
@@ -971,12 +987,12 @@ async def test_replan_supersedes_replaced_pending_steps_and_preserves_succeeded(
         "generate_image",
         "split_layers",
         "replace_region",
+        "rotate_layer",
     ]
-    assert [step["status"] for step in finished["steps"]] == [
-        "succeeded",
-        "succeeded",
-        "succeeded",
-    ]
+    assert all(step["status"] == "succeeded" for step in finished["steps"])
+    assert finished["steps"][0]["run_id"] == started["steps"][0]["run_id"]
+    after = (await signed_in.get(f"/api/sessions/{session_id}")).json()
+    assert layers(after)["subject"]["transform"]["rotation"] == 10
 
 
 async def test_replan_preserves_pinned_mask_after_selection_cleared(

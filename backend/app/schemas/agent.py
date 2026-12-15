@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -44,6 +44,22 @@ class PlanStepOut(BaseModel):
         )
 
 
+class RevisionDiffOut(BaseModel):
+    mode: Literal["deterministic", "semantic_confirm"]
+    failure_kind: str | None = None
+    failure_reason: str = ""
+    original_steps: list[dict[str, Any]] = []
+    proposed_steps: list[dict[str, Any]] = []
+    added_prereqs: list[dict[str, Any]] = []
+    target_remaps: list[dict[str, Any]] = []
+    order_changes: list[dict[str, Any]] = []
+    param_changes: list[dict[str, Any]] = []
+    tool_replacements: list[dict[str, Any]] = []
+    dropped_steps: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    summary_lines: list[str] = []
+
+
 class TurnOut(BaseModel):
     id: uuid.UUID
     revision: int
@@ -53,9 +69,15 @@ class TurnOut(BaseModel):
     error: str | None
     created_at: datetime
     steps: list[PlanStepOut] = []
+    revision_card: RevisionDiffOut | None = None
 
     @classmethod
     def of(cls, turn: AgentRun) -> "TurnOut":
+        active_steps = [step for step in turn.plan if not step.get("superseded")]
+        raw_diff = next(
+            (step.get("recovery_diff") for step in active_steps if step.get("recovery_diff")),
+            None,
+        )
         return cls(
             id=turn.id,
             revision=turn.revision,
@@ -64,9 +86,6 @@ class TurnOut(BaseModel):
             status=turn.status,
             error=turn.error,
             created_at=turn.created_at,
-            steps=[
-                PlanStepOut.of(step)
-                for step in turn.plan
-                if not step.get("superseded")
-            ],
+            steps=[PlanStepOut.of(step) for step in active_steps],
+            revision_card=RevisionDiffOut.model_validate(raw_diff) if raw_diff else None,
         )

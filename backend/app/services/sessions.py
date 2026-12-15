@@ -70,6 +70,20 @@ async def _entry(session: AsyncSession, record: EditSession, seq: int) -> EditHi
     )
 
 
+async def find_history_for_run(
+    session: AsyncSession, session_id: uuid.UUID, run_id: uuid.UUID
+) -> EditHistory | None:
+    return await session.scalar(
+        select(EditHistory)
+        .where(
+            EditHistory.session_id == session_id,
+            EditHistory.params.contains({"run_id": str(run_id)}),
+        )
+        .order_by(EditHistory.seq.desc())
+        .limit(1)
+    )
+
+
 async def _max_seq(session: AsyncSession, record: EditSession) -> int:
     return (
         await session.scalar(
@@ -118,8 +132,14 @@ async def apply_edit(
     extra_assets: Iterable[Asset] = (),
     result: dict | None = None,
     bump_revision: bool = True,
+    run_id: uuid.UUID | None = None,
 ) -> EditSession:
     """应用一次可撤销编辑：先截断重做分支，再写入文档快照。"""
+    if run_id is not None and await find_history_for_run(session, record.id, run_id) is not None:
+        await session.commit()
+        await session.refresh(record)
+        return record
+
     before = snapshot(record)
     next_current = record.current_asset_id
     next_document = record.document
@@ -154,11 +174,15 @@ async def apply_edit(
     if bump_revision:
         record.revision += 1
 
+    history_params = {**(params or {}), "before": before}
+    if run_id is not None:
+        history_params["run_id"] = str(run_id)
+
     record.history_seq = await _append_history(
         session,
         record,
         action,
-        {**(params or {}), "before": before},
+        history_params,
         {
             **(result or {}),
             "document": record.document,
@@ -206,6 +230,13 @@ async def create(
 async def load(session: AsyncSession, session_id: uuid.UUID) -> EditSession:
     """不带用户过滤的读取，仅供已确认归属的后台任务使用。"""
     record = await session.get(EditSession, session_id)
+    if record is None:
+        raise SessionNotFound
+    return record
+
+
+async def load_fresh(session: AsyncSession, session_id: uuid.UUID) -> EditSession:
+    record = await session.get(EditSession, session_id, populate_existing=True)
     if record is None:
         raise SessionNotFound
     return record
@@ -274,6 +305,8 @@ async def record_result(
     action: str,
     params: dict,
     result: dict,
+    *,
+    run_id: uuid.UUID | None = None,
 ) -> EditSession:
     """工具产出并入图片墙。不改当前图时修订号保持不变。"""
     return await apply_edit(
@@ -284,6 +317,7 @@ async def record_result(
         extra_assets=assets,
         result=result,
         bump_revision=False,
+        run_id=run_id,
     )
 
 

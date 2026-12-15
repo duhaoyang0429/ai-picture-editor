@@ -1,12 +1,12 @@
-import re
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import NamedTuple, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.graph import END, START, StateGraph
 
 from app.agent import reflection
+from app.agent.isolation import _wrap_data, build_messages
 from app.agent.llm import planner
 from app.agent.plan import IssueKind, PlanError, PlanIssue, PlanValidationError, validate
 from app.layers import LayerDocument
@@ -22,29 +22,13 @@ _REFUSAL_LIMIT = 60
 HistoryTurn = tuple[str, str]
 
 
-def _wrap_data(tag: str, content: str) -> str:
-    """用 XML 标签隔离外部数据，并转义同名开闭标签，防止逃逸数据边界。"""
-    safe = re.sub(
-        rf"<(/?\s*{re.escape(tag)}\b[^>]*)>",
-        r"&lt;\1&gt;",
-        content,
-        flags=re.IGNORECASE,
-    )
-    return f"<{tag}>\n{safe}\n</{tag}>"
-
-
 def _build_messages(
     context: str,
     memory: Sequence[HistoryTurn],
     body: str,
 ) -> list[BaseMessage]:
     """三层消息隔离：纯静态 System → 多轮历史消息 → 尾部动态画布状态与当前输入。"""
-    messages: list[BaseMessage] = [SystemMessage(_SYSTEM)]
-    for user_text, assistant_text in memory:
-        messages.append(HumanMessage(user_text))
-        messages.append(AIMessage(assistant_text or "（无回复）"))
-    messages.append(HumanMessage(f"{_wrap_data('canvas_state', context)}\n\n{body}"))
-    return messages
+    return build_messages(_SYSTEM, memory, f"{_wrap_data('canvas_state', context)}\n\n{body}")
 
 
 class PlanUsage(NamedTuple):
@@ -291,15 +275,16 @@ async def revise(
     failed: dict,
     error: str,
     remaining: list[str],
+    *,
+    notice: str | None = None,
 ) -> tuple[str, list[dict]]:
     """失败后带错误信息重新规划一次，只返回修正后的剩余步骤。"""
-    message = await planner().ainvoke(
-        _build_messages(
-            context,
-            memory,
-            reflection.revise_notice(goal, failed, error, remaining),
-        )
+    body = (
+        notice
+        if notice is not None
+        else reflection.revise_notice(goal, failed, error, remaining)
     )
+    message = await planner().ainvoke(_build_messages(context, memory, body))
     raw = reflection.build_revised_steps(message.tool_calls)
     try:
         plan = validate(raw)

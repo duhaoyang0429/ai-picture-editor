@@ -1,9 +1,11 @@
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import events
 from app.layers import LayerDocument
 from app.models import Asset, ToolRun
 from app.models.tool_run import RunStatus
@@ -30,9 +32,7 @@ def validate(tool: str, params: dict) -> dict:
     try:
         return spec.params.model_validate(params).model_dump(mode="json")
     except ValidationError as exc:
-        fields = tuple(
-            dict.fromkeys(str(err["loc"][0]) for err in exc.errors() if err.get("loc"))
-        )
+        fields = tuple(dict.fromkeys(str(err["loc"][0]) for err in exc.errors() if err.get("loc")))
         raise InvalidParams(_first_error(exc), fields=fields) from exc
 
 
@@ -42,11 +42,15 @@ async def create_run(
     tool: str,
     params: dict,
     session_id: uuid.UUID | None = None,
+    *,
+    commit: bool = True,
 ) -> ToolRun:
     spec = spec_of(tool)
     if spec.session_required and session_id is None:
         raise InvalidParams("此工具需要在编辑会话中使用")
-    return await runs.create(session, user_id, tool, validate(tool, params), session_id)
+    return await runs.create(
+        session, user_id, tool, validate(tool, params), session_id, commit=commit
+    )
 
 
 async def dispatch(
@@ -81,44 +85,141 @@ async def execute(
     *,
     notify_plan: bool = True,
 ) -> FailureKind | None:
-    """统一的执行外壳：状态流转与失败兜底集中在此，具体工具只返回结果。"""
-    failure_kind: FailureKind | None = None
-    try:
-        spec = spec_of(run.tool)
-        await runs.start(session, run)
-        result = await spec.handler(session, run)
-        await _record(session, run, result)
-    except ProviderError as exc:
-        failure_kind = FailureKind.INFRA
-        await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
-    except ToolError as exc:
-        failure_kind = exc.kind
-        await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
-    except UnknownTool as exc:
-        failure_kind = FailureKind.NON_RECOVERABLE
-        await runs.finish(session, run, status=RunStatus.FAILED, error=str(exc))
-    except Exception:
-        failure_kind = FailureKind.INFRA
-        logger.exception("工具执行异常 tool=%s run_id=%s", run.tool, run.id)
-        await session.rollback()
-        await runs.finish(session, run, status=RunStatus.FAILED, error="执行失败，请重试")
-    else:
-        await runs.finish(session, run, status=RunStatus.SUCCEEDED, result=result)
+    """统一的执行外壳：执行权领取、重投恢复、状态流转与终态补偿集中在此。"""
+    run_id = run.id
+    async with runs.lease(run_id) as acquired:
+        if not acquired:
+            return None
 
+        run = await runs.lock(session, run_id)
+        if run.status.is_terminal:
+            await session.commit()
+            failure_kind = FailureKind(run.failure_kind) if run.failure_kind else None
+            await events.publish(run_id, runs.snapshot(run))
+            if notify_plan:
+                from app.services import agent as agent_service
+
+                await agent_service.continue_plan(session, run, failure_kind=failure_kind)
+            return failure_kind
+
+        if run.status is RunStatus.RUNNING:
+            return await _recover_running(session, run, notify_plan=notify_plan)
+
+        failure_kind: FailureKind | None = None
+        tool_name = run.tool
+        try:
+            spec = spec_of(tool_name)
+            run.retries = (run.retries or 0) + 1
+            await runs.start(session, run)
+            result = await spec.handler(session, run)
+            await _record(session, run, result)
+        except ProviderError as exc:
+            failure_kind = FailureKind.INFRA
+            await runs.finish(
+                session,
+                run,
+                status=RunStatus.FAILED,
+                error=str(exc),
+                result=run.result,
+                failure_kind=failure_kind,
+            )
+        except ToolError as exc:
+            failure_kind = exc.kind
+            await runs.finish(
+                session,
+                run,
+                status=RunStatus.FAILED,
+                error=str(exc),
+                result=run.result,
+                failure_kind=failure_kind,
+            )
+        except UnknownTool as exc:
+            failure_kind = FailureKind.NON_RECOVERABLE
+            await runs.finish(
+                session,
+                run,
+                status=RunStatus.FAILED,
+                error=str(exc),
+                result=run.result,
+                failure_kind=failure_kind,
+            )
+        except Exception:
+            # _record 可能已经提交画布。未知结果不能作为允许重试的供应商错误。
+            failure_kind = None
+            logger.exception("工具执行异常 tool=%s run_id=%s", tool_name, run_id)
+            await session.rollback()
+            await session.refresh(run)
+            await runs.finish(
+                session,
+                run,
+                status=RunStatus.FAILED,
+                error="执行结果未知，请核对画布",
+                result=run.result,
+                failure_kind=None,
+            )
+        else:
+            await runs.finish(session, run, status=RunStatus.SUCCEEDED, result=result)
+
+        if notify_plan:
+            from app.services import agent as agent_service
+
+            await agent_service.continue_plan(session, run, failure_kind=failure_kind)
+        return failure_kind
+
+
+async def _recover_running(
+    session: AsyncSession,
+    run: ToolRun,
+    *,
+    notify_plan: bool,
+) -> FailureKind | None:
+    """先前 worker 已领取但在提交终态前丢失控制流：核验持久化回执并安全收尾。"""
+    verified, recovered = await _verified_result(session, run)
+    if verified:
+        await runs.finish(session, run, status=RunStatus.SUCCEEDED, result=recovered)
+    else:
+        await runs.finish(
+            session,
+            run,
+            status=RunStatus.FAILED,
+            error="执行结果未知，请核对画布",
+            result=run.result,
+            failure_kind=None,
+        )
     if notify_plan:
         from app.services import agent as agent_service
 
-        await agent_service.continue_plan(session, run, failure_kind=failure_kind)
-    return failure_kind
+        await agent_service.continue_plan(session, run, failure_kind=None)
+    return None
+
+
+async def _verified_result(session: AsyncSession, run: ToolRun) -> tuple[bool, dict]:
+    if run.recorded_at is not None:
+        return True, dict(run.result or {})
+    if run.session_id is not None:
+        entry = await sessions.find_history_for_run(session, run.session_id, run.id)
+        if entry is not None:
+            recovered = {
+                key: value
+                for key, value in (entry.result or {}).items()
+                if key not in {"current_asset_id", "revision"}
+            }
+            return True, recovered
+    return False, {}
 
 
 async def _record(session: AsyncSession, run: ToolRun, result: dict) -> None:
+    run.result = result
+    run.recorded_at = datetime.now(UTC)
+
     if run.session_id is None:
+        await session.commit()
         return
 
     try:
-        record = await sessions.load(session, run.session_id)
+        record = await sessions.load_fresh(session, run.session_id)
     except sessions.SessionNotFound:
+        await session.commit()
         return
 
     produced = await _assets(session, run.user_id, result.get("asset_ids", []))
@@ -137,11 +238,17 @@ async def _record(session: AsyncSession, run: ToolRun, result: dict) -> None:
             current=current,
             extra_assets=produced,
             result=result,
+            run_id=run.id,
         )
         return
 
     if produced:
-        await sessions.record_result(session, record, produced, run.tool, run.params, result)
+        await sessions.record_result(
+            session, record, produced, run.tool, run.params, result, run_id=run.id
+        )
+        return
+
+    await session.commit()
 
 
 async def _assets(session: AsyncSession, user_id: uuid.UUID, ids: list) -> list[Asset]:
