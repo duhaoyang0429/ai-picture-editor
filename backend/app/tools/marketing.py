@@ -161,7 +161,8 @@ async def _previous_marketing(session: AsyncSession, run: ToolRun) -> bytes:
 async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     ratios = _unique([Ratio(value) for value in run.params["ratios"]])
-    if run.params.get("source") == "previous_marketing":
+    use_marketing = run.params.get("source") == "previous_marketing"
+    if use_marketing:
         await runs.report(session, run, 20, "读取上一步营销图")
         source = await _previous_marketing(session, run)
     else:
@@ -173,7 +174,7 @@ async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> di
     for index, ratio in enumerate(ratios):
         width, height = size_of(ratio)
         await runs.report(session, run, 30 + int(60 * index / total), f"适配 {ratio.value}")
-        images.append(letterbox(source, width, height))
+        images.append(letterbox(source, width, height, preserve_alpha=use_marketing))
         variants.append({"kind": "export", "ratio": ratio.value, "width": width, "height": height})
     await runs.report(session, run, 95, "投放尺寸已加入图片墙")
     return await _store(session, run, images, kind=AssetKind.EXPORT, variants=variants)

@@ -167,6 +167,8 @@ def letterbox(
     width: int,
     height: int,
     fill: tuple[int, int, int, int] = (255, 255, 255, 255),
+    *,
+    preserve_alpha: bool = False,
 ) -> bytes:
     """完整放入目标画幅，不裁切，空白居中留白。"""
     source = Image.open(io.BytesIO(data)).convert("RGBA")
@@ -179,7 +181,9 @@ def letterbox(
     )
     placed = source.resize(size, Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (width, height), fill)
-    canvas.paste(placed, ((width - size[0]) // 2, (height - size[1]) // 2), placed)
+    # 沿用已生成的营销图时只填边框，避免把图内的半透明像素再次与白底混合。
+    offset = ((width - size[0]) // 2, (height - size[1]) // 2)
+    canvas.paste(placed, offset, None if preserve_alpha else placed)
     return _png(canvas)
 
 

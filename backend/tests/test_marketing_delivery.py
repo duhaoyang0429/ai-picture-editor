@@ -103,7 +103,12 @@ async def test_delivery_zip_source_pixels(monkeypatch, use_marketing):
     if not use_marketing:
         current.params = plan.validate([DELIVER])[0]["params"]
     original = (IMAGES / "product.png").read_bytes()
-    candidate = (IMAGES / "product-white.png").read_bytes()
+    with Image.open(IMAGES / "product-white.png") as image:
+        # 实际图像接口会在边缘返回接近不透明的像素。
+        image.putpixel((300, 400), (25, 40, 80, 246))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        candidate = buffer.getvalue()
     canvas_id = uuid.uuid4()
     record = SimpleNamespace(id=current.session_id, title="耳机", current_asset_id=canvas_id)
     blobs: dict[str, bytes] = {}
@@ -135,12 +140,12 @@ async def test_delivery_zip_source_pixels(monkeypatch, use_marketing):
 
     monkeypatch.setattr(sessions, "assets_of", AsyncMock(return_value=wall))
     packed = await exports.pack(db, record, [uuid.UUID(x) for x in result["asset_ids"]])
-    expected = Image.open(io.BytesIO(candidate if use_marketing else original)).convert("RGB")
+    expected = Image.open(io.BytesIO(candidate if use_marketing else original)).convert("RGBA")
     with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
         images = [name for name in archive.namelist() if name.startswith("images/")]
         assert len(images) == 3
         for name, height in zip(images, (1080, 1350, 1920), strict=True):
-            image = Image.open(io.BytesIO(archive.read(name))).convert("RGB")
+            image = Image.open(io.BytesIO(archive.read(name))).convert("RGBA")
             assert image.size == (1080, height)
             top = (height - 1080) // 2
             assert image.crop((0, top, 1080, top + 1080)).tobytes() == expected.tobytes()
