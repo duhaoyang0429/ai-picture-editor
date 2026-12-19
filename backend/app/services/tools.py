@@ -193,12 +193,13 @@ async def _recover_running(
     return None
 
 
-async def _verified_result(session: AsyncSession, run: ToolRun) -> tuple[bool, dict]:
+async def verified_result(session: AsyncSession, run: ToolRun) -> tuple[bool, dict]:
+    """核验 ToolRun 是否存在可信的持久化写入回执（兼容 recorded_at 与仅 EditHistory 恢复）。"""
     if run.recorded_at is not None:
         return True, dict(run.result or {})
     if run.session_id is not None:
         entry = await sessions.find_history_for_run(session, run.session_id, run.id)
-        if entry is not None:
+        if entry is not None and isinstance(getattr(entry, "result", None), dict):
             recovered = {
                 key: value
                 for key, value in (entry.result or {}).items()
@@ -206,6 +207,9 @@ async def _verified_result(session: AsyncSession, run: ToolRun) -> tuple[bool, d
             }
             return True, recovered
     return False, {}
+
+
+_verified_result = verified_result
 
 
 async def _record(session: AsyncSession, run: ToolRun, result: dict) -> None:

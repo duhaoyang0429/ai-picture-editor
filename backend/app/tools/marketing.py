@@ -1,8 +1,7 @@
 import enum
-import uuid
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,12 +9,13 @@ from app import storage
 from app.edits.pixels import fit_cover, prepare_delivery_frame
 from app.models import AgentRun
 from app.models.asset import AssetKind, AssetSource
-from app.models.tool_run import RunStatus, ToolRun
+from app.models.tool_run import ToolRun
 from app.prompts import MARKETING_PROMPTS
 from app.providers import EditRequest, get_image_provider
 from app.ratios import DELIVERY_RATIOS, Ratio, size_of
 from app.services import assets, runs
-from app.tools.base import ToolSpec
+from app.tools.artifacts import ResolvedArtifact, resolve_source
+from app.tools.base import ArtifactRef, ToolSpec
 from app.tools.context import UserActionRequired, flatten_session, require_session
 
 
@@ -26,7 +26,7 @@ class MarketingKind(enum.StrEnum):
     POSTER = "poster"
 
 
-class GenerateMarketingIn(BaseModel):
+class GenerateMarketingIn(ArtifactRef):
     kind: MarketingKind = Field(
         description="product 商品主图、scene 场景氛围图、model 模特上身、poster 促销海报"
     )
@@ -35,10 +35,13 @@ class GenerateMarketingIn(BaseModel):
     ratio: Ratio = Field(default=Ratio.SQUARE, description="输出比例，默认 1:1")
 
 
-class PrepareDeliverySizesIn(BaseModel):
-    source: Literal["canvas", "previous_marketing"] = Field(
-        default="canvas",
-        description="canvas 使用当前画布，previous_marketing 使用紧邻上一步生成的唯一营销图。",
+class PrepareDeliverySizesIn(ArtifactRef):
+    source: Literal["canvas", "previous_marketing"] | None = Field(
+        default=None,
+        description=(
+            "兼容旧字段：canvas 使用当前画布，previous_marketing 使用紧邻上一步唯一营销图；"
+            "推荐优先使用 artifact_ref。"
+        ),
     )
     ratios: list[Ratio] = Field(
         default_factory=lambda: list(DELIVERY_RATIOS),
@@ -46,6 +49,17 @@ class PrepareDeliverySizesIn(BaseModel):
         max_length=len(Ratio),
         description="要输出的投放比例。默认 1:1、4:5、9:16。纯白留白适配，主体不被裁切。",
     )
+
+    @model_validator(mode="after")
+    def _normalize_and_check_source(self) -> "PrepareDeliverySizesIn":
+        if self.source is None and self.artifact_ref in (None, "canvas"):
+            self.source = "canvas"
+            return self
+        if self.source == "canvas" and self.artifact_ref not in (None, "canvas"):
+            raise ValueError("source='canvas' 与非画布 artifact_ref 冲突，请只指定一种来源")
+        if self.source == "previous_marketing" and self.artifact_ref in ("canvas", "original"):
+            raise ValueError("source='previous_marketing' 与 artifact_ref 冲突，请只指定一种来源")
+        return self
 
 
 async def _store(
@@ -89,13 +103,22 @@ async def generate_marketing_exec(session: AsyncSession, run: ToolRun) -> dict:
     kind = MarketingKind(run.params["kind"])
     ratio = Ratio(run.params["ratio"])
     width, height = size_of(ratio)
-    await runs.report(session, run, 15, "读取画布")
-    source = await flatten_session(session, record)
+    artifact_ref = run.params.get("artifact_ref")
+    await runs.report(session, run, 15, "读取输入图片" if artifact_ref else "读取画布")
+    resolved = await resolve_source(
+        session,
+        run,
+        record,
+        artifact_ref=artifact_ref,
+        flatten_fn=flatten_session,
+        assets_module=assets,
+        storage_module=storage,
+    )
     await runs.report(session, run, 30, "生成营销图")
     images = await get_image_provider().edit(
         EditRequest(
             prompt=_prompt_of(kind, run.params.get("caption")),
-            image=source,
+            image=resolved.data,
             count=run.params["count"],
             width=width,
             height=height,
@@ -114,8 +137,8 @@ async def generate_marketing_exec(session: AsyncSession, run: ToolRun) -> dict:
     )
 
 
-async def _previous_marketing(session: AsyncSession, run: ToolRun) -> bytes:
-    """只认本轮已完成的前一步。图片墙顺序、画布和模型传入的素材 ID 都不可信。"""
+async def _previous_marketing_ref(session: AsyncSession, run: ToolRun) -> str:
+    """兼容旧 source='previous_marketing'：定位紧邻上一步营销图并转为正式 step:<id> 引用。"""
     plan = await session.scalar(
         select(AgentRun.plan).where(
             AgentRun.user_id == run.user_id,
@@ -127,43 +150,68 @@ async def _previous_marketing(session: AsyncSession, run: ToolRun) -> bytes:
     index = next((i for i, step in enumerate(active) if step.get("run_id") == str(run.id)), -1)
     if index < 1:
         raise UserActionRequired("没有可用的上一步营销图，请先选图再出尺寸。")
-    step = active[index - 1]
-    if (
-        step["tool"] != "generate_marketing"
-        or step["status"] != "succeeded"
-        or not step.get("run_id")
-        or step["id"] not in active[index]["depends_on"]
-    ):
-        raise UserActionRequired("上一步营销图尚未完成，已停止生成投放尺寸。")
-    previous = await session.get(ToolRun, uuid.UUID(step["run_id"]))
-    if (
-        previous is None
-        or previous.user_id != run.user_id
-        or previous.session_id != run.session_id
-        or previous.tool != "generate_marketing"
-        or previous.status != RunStatus.SUCCEEDED
-        or previous.params.get("count") != 1
-    ):
-        raise UserActionRequired("无法核实上一步营销图，请先选图再出尺寸。")
-    ids = (previous.result or {}).get("asset_ids")
-    if not isinstance(ids, list) or len(ids) != 1:
-        raise UserActionRequired("没有唯一的营销图，请先选图再出尺寸。")
-    asset = await assets.get_for_user(session, run.user_id, uuid.UUID(ids[0]))
-    if asset is None or asset.kind != AssetKind.MARKETING:
-        raise UserActionRequired("上一步营销图不可用，请重新选图。")
-    return await storage.get(asset.storage_key)
+    prev_step = active[index - 1]
+    if prev_step.get("tool") != "generate_marketing":
+        raise UserActionRequired("没有可用的上一步营销图，请先选图再出尺寸。")
+    return f"step:{prev_step['id']}"
+
+
+async def _previous_marketing(session: AsyncSession, run: ToolRun) -> bytes:
+    """只认本轮已完成的前一步营销图；复用正式 artifact_ref 零信任校验，不静默回退画布。"""
+    ref = run.params.get("artifact_ref") or await _previous_marketing_ref(session, run)
+    resolved = await resolve_source(
+        session,
+        run,
+        None,
+        artifact_ref=ref,
+        flatten_fn=flatten_session,
+        assets_module=assets,
+        storage_module=storage,
+        require_tool="generate_marketing",
+        require_kind=AssetKind.MARKETING,
+    )
+    return resolved.data
+
+
+async def _resolve_delivery_source(
+    session: AsyncSession, run: ToolRun, record
+) -> ResolvedArtifact:
+    artifact_ref = run.params.get("artifact_ref")
+    use_legacy_marketing = run.params.get("source") == "previous_marketing"
+    if use_legacy_marketing:
+        await runs.report(session, run, 20, "读取上一步营销图")
+        ref = artifact_ref or await _previous_marketing_ref(session, run)
+        return await resolve_source(
+            session,
+            run,
+            record,
+            artifact_ref=ref,
+            flatten_fn=flatten_session,
+            assets_module=assets,
+            storage_module=storage,
+            require_tool="generate_marketing",
+            require_kind=AssetKind.MARKETING,
+        )
+    await runs.report(session, run, 20, "读取前序产物" if artifact_ref else "读取画布")
+    return await resolve_source(
+        session,
+        run,
+        record,
+        artifact_ref=artifact_ref,
+        flatten_fn=flatten_session,
+        assets_module=assets,
+        storage_module=storage,
+    )
 
 
 async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     ratios = _unique([Ratio(value) for value in run.params["ratios"]])
-    use_marketing = run.params.get("source") == "previous_marketing"
-    if use_marketing:
-        await runs.report(session, run, 20, "读取上一步营销图")
-        source = await _previous_marketing(session, run)
-    else:
-        await runs.report(session, run, 20, "读取画布")
-        source = await flatten_session(session, record)
+    resolved = await _resolve_delivery_source(session, run, record)
+    preserve_near_opaque = (
+        run.params.get("source") == "previous_marketing"
+        or resolved.source_tool == "generate_marketing"
+    )
     images: list[bytes] = []
     variants: list[dict] = []
     total = len(ratios)
@@ -171,7 +219,9 @@ async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> di
         width, height = size_of(ratio)
         await runs.report(session, run, 30 + int(60 * index / total), f"适配 {ratio.value}")
         images.append(
-            prepare_delivery_frame(source, width, height, preserve_near_opaque=use_marketing)
+            prepare_delivery_frame(
+                resolved.data, width, height, preserve_near_opaque=preserve_near_opaque
+            )
         )
         variants.append({"kind": "export", "ratio": ratio.value, "width": width, "height": height})
     await runs.report(session, run, 95, "投放尺寸已加入图片墙")
@@ -192,6 +242,15 @@ GENERATE_MARKETING = ToolSpec(
     session_required=True,
 )
 
+def _delivery_detail(params: dict) -> str:
+    if params.get("source") == "previous_marketing":
+        return "用上一步营销图出投放尺寸"
+    ref = params.get("artifact_ref")
+    if ref and ref != "canvas":
+        return f"用 {ref} 出投放尺寸"
+    return "投放尺寸"
+
+
 PREPARE_DELIVERY_SIZES = ToolSpec(
     name="prepare_delivery_sizes",
     label="投放尺寸",
@@ -202,9 +261,7 @@ PREPARE_DELIVERY_SIZES = ToolSpec(
         "不要用本工具或 crop_canvas。"
     ),
     params=PrepareDeliverySizesIn,
-    detail=lambda p: (
-        "用上一步营销图出投放尺寸" if p.get("source") == "previous_marketing" else "投放尺寸"
-    ),
+    detail=_delivery_detail,
     handler=prepare_delivery_sizes_exec,
     queued=False,
     session_required=True,

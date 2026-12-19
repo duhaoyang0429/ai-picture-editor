@@ -3,6 +3,7 @@
 import io
 import uuid
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -70,6 +71,7 @@ def _runs():
             tool=step["tool"],
             params=step["params"],
             status=status,
+            recorded_at=datetime.now(UTC) if status is RunStatus.SUCCEEDED else None,
         )
         step.update(run_id=str(run.id), status=status.value)
         runs.append(run)

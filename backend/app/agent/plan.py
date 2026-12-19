@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from app.layers import AmbiguousLayer, LayerDocument, LayerKind, LayerMissing, resolve_unique_layer
 from app.services import tools as tool_service
 from app.tools import UnknownTool, spec_of
+from app.tools.artifacts import parse_artifact_ref, transitive_ancestors
 
 MAX_STEPS = 8
 
@@ -23,6 +24,22 @@ _IMAGE_ONLY_TOOLS = frozenset(
     {"replace_region", "erase_region", "remove_background", "adjust_image"}
 )
 _TEXT_ONLY_TOOLS = frozenset({"set_layer_text"})
+_ARTIFACT_PRODUCERS = frozenset(
+    {
+        "generate_image",
+        "generate_marketing",
+        "prepare_delivery_sizes",
+        "replace_background",
+        "expand_canvas",
+        "upscale_image",
+        "remove_background",
+        "adjust_image",
+        "erase_region",
+        "replace_region",
+        "split_layers",
+        "promote_object_to_layer",
+    }
+)
 
 
 class IssueKind(enum.StrEnum):
@@ -213,31 +230,135 @@ def validate(
         steps = assemble(checked)
     except PlanError as exc:
         raise PlanValidationError(PlanIssue(kind=IssueKind.STRUCTURE, message=str(exc))) from exc
+    _validate_sources(steps, raw)
+    return steps
+
+
+def _expected_artifact_count(step: dict) -> int:
+    tool = step["tool"]
+    params = step.get("params") or {}
+    if tool in {"generate_marketing", "replace_background", "generate_image"}:
+        return int(params.get("count") or 1)
+    if tool == "prepare_delivery_sizes":
+        ratios = params.get("ratios") or []
+        return len(dict.fromkeys(ratios)) if ratios else 1
+    if tool in {"split_layers", "promote_object_to_layer"}:
+        return 2
+    return 1
+
+
+def _validate_sources(steps: list[dict], raw: list[dict]) -> None:
+    by_id = {step["id"]: step for step in steps}
     for i, step in enumerate(steps):
-        if step["tool"] != "prepare_delivery_sizes":
+        raw_params = raw[i].get("params") or {}
+        if step["tool"] == "prepare_delivery_sizes":
+            previous = steps[i - 1] if i else None
+            has_marketing = previous is not None and previous["tool"] == "generate_marketing"
+            has_explicit_source = "source" in raw_params and raw_params.get("source") is not None
+            has_explicit_ref = (
+                "artifact_ref" in raw_params and raw_params.get("artifact_ref") is not None
+            )
+            # 在确认前固化来源。单独出尺寸以及明确指定画布或 artifact_ref 的请求保持原行为。
+            if has_marketing and not has_explicit_source and not has_explicit_ref:
+                step["params"]["source"] = "previous_marketing"
+            if step["params"].get("source") == "previous_marketing":
+                if not has_marketing or previous["id"] not in step["depends_on"]:
+                    raise PlanValidationError(
+                        PlanIssue(
+                            kind=IssueKind.STRUCTURE,
+                            message="出尺寸需要先生成一张营销图，或明确选择当前画布。",
+                        )
+                    )
+                if previous["params"]["count"] != 1:
+                    raise PlanValidationError(
+                        PlanIssue(
+                            kind=IssueKind.AMBIGUOUS_SOURCE,
+                            message="要先生成多张候选供你挑选，还是只生成一张并直接适配尺寸？",
+                        )
+                    )
+                if not step["params"].get("artifact_ref"):
+                    step["params"]["artifact_ref"] = f"step:{previous['id']}"
+
+        artifact_ref = step["params"].get("artifact_ref")
+        if not artifact_ref:
             continue
-        previous = steps[i - 1] if i else None
-        has_marketing = previous is not None and previous["tool"] == "generate_marketing"
-        # 在确认前固化来源。单独出尺寸以及明确指定画布的请求保持原行为。
-        if has_marketing and "source" not in (raw[i].get("params") or {}):
-            step["params"]["source"] = "previous_marketing"
-        if step["params"]["source"] == "canvas":
+        parsed = parse_artifact_ref(artifact_ref)
+        if parsed.kind != "step":
             continue
-        if not has_marketing or previous["id"] not in step["depends_on"]:
+        assert parsed.step_id is not None
+        target_id = parsed.step_id
+        if target_id not in by_id and target_id.isdigit() and f"s{target_id}" in by_id:
+            target_id = f"s{target_id}"
+            step["params"]["artifact_ref"] = (
+                f"step:{target_id}:{parsed.index}"
+                if parsed.index is not None
+                else f"step:{target_id}"
+            )
+        target = by_id.get(target_id)
+        if target is None or target_id == step["id"]:
             raise PlanValidationError(
                 PlanIssue(
                     kind=IssueKind.STRUCTURE,
-                    message="出尺寸需要先生成一张营销图，或明确选择当前画布。",
+                    message=f"步骤 {step['id']} 引用了不存在的前序步骤 {parsed.step_id}。",
+                    step_index=i,
+                    tool=step["tool"],
+                    params=step["params"],
+                    invalid_fields=("artifact_ref",),
                 )
             )
-        if previous["params"]["count"] != 1:
+        ancestors = transitive_ancestors(steps, step["id"])
+        if target_id not in ancestors:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.STRUCTURE,
+                    message=f"步骤 {step['id']} 必须依赖步骤 {target_id} 才能引用其产物。",
+                    step_index=i,
+                    tool=step["tool"],
+                    params=step["params"],
+                    invalid_fields=("artifact_ref",),
+                )
+            )
+        if target["tool"] not in _ARTIFACT_PRODUCERS:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.STRUCTURE,
+                    message=f"步骤 {target_id}（{target['tool']}）不会产出可引用的图片产物。",
+                    step_index=i,
+                    tool=step["tool"],
+                    params=step["params"],
+                    invalid_fields=("artifact_ref",),
+                )
+            )
+        expected = _expected_artifact_count(target)
+        if parsed.index is None and expected > 1:
+            msg = (
+                "要先生成多张候选供你挑选，还是只生成一张并直接适配尺寸？"
+                if target["tool"] == "generate_marketing"
+                else f"步骤 {target_id} 会产出多张候选，请先确定要采用哪一张或指定索引。"
+            )
             raise PlanValidationError(
                 PlanIssue(
                     kind=IssueKind.AMBIGUOUS_SOURCE,
-                    message="要先生成多张候选供你挑选，还是只生成一张并直接适配尺寸？",
+                    message=msg,
+                    step_index=i,
+                    tool=step["tool"],
+                    params=step["params"],
+                    invalid_fields=("artifact_ref",),
                 )
             )
-    return steps
+        if parsed.index is not None and parsed.index >= expected:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"步骤 {target_id} 预期产出 {expected} 张图，索引 {parsed.index} 越界。"
+                    ),
+                    step_index=i,
+                    tool=step["tool"],
+                    params=step["params"],
+                    invalid_fields=("artifact_ref",),
+                )
+            )
 
 
 def ready(steps: list[dict]) -> list[dict]:

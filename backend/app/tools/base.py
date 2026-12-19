@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ToolRun
@@ -14,6 +14,27 @@ HIDDEN_MASK = ("mask_asset_id", "revision")
 
 class UnknownTool(Exception):
     pass
+
+
+class ArtifactRef(BaseModel):
+    """输入来源引用。不填或 canvas 使用当前画布；original 用原图；step:<id>[:idx] 用前序产物。"""
+
+    artifact_ref: str | None = Field(
+        default=None,
+        description=(
+            "可选输入来源：canvas（默认当前画布）、original（会话原图）、"
+            "step:<step_id> 或 step:<step_id>:<index>（本轮已完成前序步骤产物）。"
+        ),
+    )
+
+    @field_validator("artifact_ref")
+    @classmethod
+    def _validate_artifact_ref(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from app.tools.artifacts import parse_artifact_ref
+
+        return parse_artifact_ref(value).canonical
 
 
 class LayerRef(BaseModel):

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.edits.pixels import fit_cover
@@ -10,23 +10,25 @@ from app.prompts import IMAGE_REPLACE_BACKGROUND
 from app.providers import EditRequest, get_image_provider
 from app.ratios import Ratio, cover_size
 from app.services import assets, runs
-from app.tools.base import ToolSpec
+from app.services.images import probe
+from app.tools.artifacts import resolve_source
+from app.tools.base import ArtifactRef, ToolSpec
 from app.tools.context import document_of, flatten_session, require_session
 from app.tools.target import background_target, layer_image, write_layer_image
 
 
-class ReplaceBackgroundIn(BaseModel):
+class ReplaceBackgroundIn(ArtifactRef):
     prompt: str = Field(min_length=1, max_length=500)
     count: int = Field(default=1, ge=1, le=4)
     negative_prompt: str | None = None
 
 
-class ExpandCanvasIn(BaseModel):
+class ExpandCanvasIn(ArtifactRef):
     ratio: Ratio
     prompt: str = Field(default="自然延伸画面边缘，保持主体完整", max_length=500)
 
 
-class UpscaleImageIn(BaseModel):
+class UpscaleImageIn(ArtifactRef):
     scale: int = Field(default=2, ge=2, le=4)
 
 
@@ -58,6 +60,23 @@ def _layered(document: LayerDocument) -> bool:
 
 async def replace_background_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
+    artifact_ref = run.params.get("artifact_ref")
+    if artifact_ref and artifact_ref != "canvas":
+        await runs.report(session, run, 15, "读取前序产物")
+        resolved = await resolve_source(session, run, record, artifact_ref=artifact_ref)
+        await runs.report(session, run, 30, "生成新背景")
+        images = await get_image_provider().edit(
+            EditRequest(
+                prompt=IMAGE_REPLACE_BACKGROUND.render(prompt=run.params["prompt"]),
+                image=resolved.data,
+                count=run.params["count"],
+                negative_prompt=run.params.get("negative_prompt"),
+            ),
+            on_progress=lambda progress, stage: _progress(session, run, progress, stage),
+        )
+        await runs.report(session, run, 95, "结果已加入图片墙")
+        return await _store(session, run, images, adopt_first=False)
+
     document = document_of(record)
     target = background_target(document)
     wall_only = _layered(document)
@@ -86,30 +105,39 @@ async def replace_background_exec(session: AsyncSession, run: ToolRun) -> dict:
 async def expand_canvas_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     canvas = document_of(record)
-    width, height = cover_size(canvas.width, canvas.height, Ratio(run.params["ratio"]))
-    await runs.report(session, run, 15, "读取画布")
-    source = await flatten_session(session, record)
+    artifact_ref = run.params.get("artifact_ref")
+    await runs.report(session, run, 15, "读取前序产物" if artifact_ref else "读取画布")
+    resolved = await resolve_source(session, run, record, artifact_ref=artifact_ref)
+    if resolved.is_canvas:
+        src_w, src_h = canvas.width, canvas.height
+    else:
+        src_meta = probe(resolved.data)
+        src_w, src_h = src_meta.width, src_meta.height
+    width, height = cover_size(src_w, src_h, Ratio(run.params["ratio"]))
     await runs.report(session, run, 30, "延伸画幅")
     images = await get_image_provider().edit(
-        EditRequest(prompt=run.params["prompt"], image=source, width=width, height=height),
+        EditRequest(prompt=run.params["prompt"], image=resolved.data, width=width, height=height),
         on_progress=lambda progress, stage: _progress(session, run, progress, stage),
     )
     fitted = [fit_cover(data, width, height) for data in images]
-    return await _store(session, run, fitted, adopt_first=not _layered(canvas))
+    adopt = resolved.is_canvas and not _layered(canvas)
+    return await _store(session, run, fitted, adopt_first=adopt)
 
 
 async def upscale_image_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     canvas = document_of(record)
-    await runs.report(session, run, 15, "读取画布")
-    source = await flatten_session(session, record)
+    artifact_ref = run.params.get("artifact_ref")
+    await runs.report(session, run, 15, "读取前序产物" if artifact_ref else "读取画布")
+    resolved = await resolve_source(session, run, record, artifact_ref=artifact_ref)
     await runs.report(session, run, 30, "提升分辨率")
     output = await get_image_provider().upscale(
-        source,
+        resolved.data,
         run.params["scale"],
         on_progress=lambda progress, stage: _progress(session, run, progress, stage),
     )
-    return await _store(session, run, [output], adopt_first=not _layered(canvas))
+    adopt = resolved.is_canvas and not _layered(canvas)
+    return await _store(session, run, [output], adopt_first=adopt)
 
 
 REPLACE_BACKGROUND = ToolSpec(
