@@ -212,6 +212,8 @@ async def invoke_chat(
     phase: str,
     temperature: float = 0.0,
     max_tokens: int = 1200,
+    parallel_tool_calls: bool | None = None,
+    tool_choice: Any = "auto",
 ) -> tuple[LLMCallRecord, dict[str, Any]]:
     """发起一次真实 OpenAI 兼容多模态/工具对话请求并完整记录指标与原始工具调用。"""
     client = _make_client(spec)
@@ -227,7 +229,9 @@ async def invoke_chat(
         kwargs["temperature"] = temperature
     if tools:
         kwargs["tools"] = tools
-        kwargs["tool_choice"] = "auto"
+        kwargs["tool_choice"] = tool_choice
+        if parallel_tool_calls is not None:
+            kwargs["parallel_tool_calls"] = parallel_tool_calls
 
     extra_body: dict[str, Any] = {}
     if spec.provider == "dashscope" and spec.model.startswith("qwen3."):

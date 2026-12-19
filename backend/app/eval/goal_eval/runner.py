@@ -171,6 +171,18 @@ def default_arms(
         "B0": ArmConfig("B0", "b0_legacy", b0, f"原版纯文本一次性基线 ({b0.tag})"),
         "M1": ArmConfig("M1", "oneshot", weak, f"经济多模态 × 一次性规划 ({weak.tag})"),
         "M2": ArmConfig("M2", "oneshot", strong, f"旗舰多模态 × 一次性规划 ({strong.tag})"),
+        "M1_STRUCTURED": ArmConfig(
+            "M1_STRUCTURED",
+            "oneshot_structured",
+            weak,
+            f"经济多模态 × 结构化步骤一次性基线 ({weak.tag})",
+        ),
+        "M2_STRUCTURED": ArmConfig(
+            "M2_STRUCTURED",
+            "oneshot_structured",
+            strong,
+            f"旗舰多模态 × 结构化步骤一次性基线 ({strong.tag})",
+        ),
         "M3": ArmConfig("M3", "loop", weak, f"经济多模态 × 反馈循环 ({weak.tag})"),
         "M4": ArmConfig("M4", "loop", strong, f"旗舰多模态 × 反馈循环 ({strong.tag})"),
     }
@@ -248,9 +260,7 @@ def _default_deliverable_refs(session: SandboxSession, case: EvalCase) -> list[s
         if picked:
             return picked
 
-    non_layer = [
-        ref for ref, rec in session.artifacts.items() if not rec.kind.startswith("layer_")
-    ]
+    non_layer = [ref for ref, rec in session.artifacts.items() if not rec.kind.startswith("layer_")]
     if session.last_produced_refs:
         return list(session.last_produced_refs)
     return [non_layer[-1]] if non_layer else [list(session.artifacts.keys())[-1]]
@@ -524,6 +534,167 @@ async def _run_multimodal_oneshot(
     }
 
 
+def _structured_plan_tool_schema() -> list[dict[str, Any]]:
+    tool_names = [t["function"]["name"] for t in sandbox_tool_schemas()]
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "submit_plan",
+                "description": (
+                    "一次性提交完整的顺序执行计划（steps 数组），或说明需澄清/拒绝。"
+                    "后续步骤可用 source_ref='step:1' 引用第 1 步产物，或用 'canvas' 引用原画布。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["execute", "clarify", "refuse"],
+                            "description": "execute 执行；clarify 需澄清；refuse 拒绝",
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "给用户的 2~3 句简洁中文方案或澄清/拒绝说明",
+                        },
+                        "steps": {
+                            "type": "array",
+                            "description": "action=execute 时按先后顺序提交的完整步骤数组",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "tool": {"type": "string", "enum": tool_names},
+                                    "args": {
+                                        "type": "object",
+                                        "description": "该工具的参数字典",
+                                    },
+                                },
+                                "required": ["tool", "args"],
+                            },
+                        },
+                    },
+                    "required": ["action", "summary", "steps"],
+                },
+            },
+        }
+    ]
+
+
+async def _run_multimodal_oneshot_structured(
+    case: EvalCase,
+    arm: ArmConfig,
+    session: SandboxSession,
+    budget: BudgetConfig,
+) -> dict[str, Any]:
+    """结构化 steps 数组一次性规划基线：消除并行 tool_calls 语义偏差。"""
+    tool_catalog = "\n".join(
+        f"- {t['function']['name']}: {t['function']['description']} | 参数: "
+        f"{json.dumps(t['function']['parameters']['properties'], ensure_ascii=False)}"
+        for t in sandbox_tool_schemas()
+    )
+    system_prompt = (
+        f"{_ONESHOT_SYSTEM}\n\n"
+        "请调用 submit_plan 提交结构化计划：在 steps 数组中按先后顺序写全步骤，"
+        "一步可完成时 steps 只写 1 项；需澄清/拒绝时将 action 设为 clarify/refuse。\n"
+        f"可用工具清单：\n{tool_catalog}"
+    )
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        f"当前画布信息：{session.describe_canvas()}\n"
+                        f"用户目标：{case.goal}\n"
+                        "请仔细观察下方原图后，调用 submit_plan 提交一次性完整计划。"
+                    ),
+                },
+                image_content_block(session.input_bytes, max_edge=budget.vision_max_edge),
+            ],
+        },
+    ]
+
+    rec, _ = await invoke_chat(
+        arm.model_spec,
+        messages=messages,
+        tools=_structured_plan_tool_schema(),
+        tool_choice={"type": "function", "function": {"name": "submit_plan"}},
+        call_index=1,
+        phase="oneshot_structured_plan",
+    )
+    llm_calls = [rec]
+    proposal_text = rec.text
+    simulated_confirm = None
+    events: list[ExecutionEvent] = []
+
+    if rec.error:
+        action_outcome, agent_claim = "failed", "failed"
+    else:
+        submit_call = next(
+            (tc for tc in rec.tool_calls if tc.get("name") == "submit_plan"),
+            None,
+        )
+        plan_args = (submit_call or {}).get("args") or {}
+        action = str(plan_args.get("action") or "execute").lower()
+        summary = str(plan_args.get("summary") or rec.text or "").strip()
+        proposal_text = summary or proposal_text
+        raw_steps = plan_args.get("steps") if isinstance(plan_args.get("steps"), list) else []
+
+        if action == "refuse":
+            action_outcome, agent_claim = "refused", "refuse"
+        elif action == "clarify" or not raw_steps:
+            action_outcome, agent_claim = _infer_non_exec_action(proposal_text)
+        else:
+            simulated_confirm = UNIFIED_CONFIRM_REPLY
+            failed = False
+            for idx, item in enumerate(raw_steps[: budget.max_steps], start=1):
+                if not isinstance(item, dict) or not item.get("tool"):
+                    failed = True
+                    break
+                tool_name = str(item["tool"])
+                tool_args = item.get("args") if isinstance(item.get("args"), dict) else {}
+                prior_refs = list(session.last_produced_refs)
+                exec_rec = await session.execute(tool_name, tool_args, step_index=idx)
+                events.append(
+                    ExecutionEvent(
+                        step_index=idx,
+                        event_type="normal_multistep",
+                        before_refs=prior_refs,
+                        after_refs=list(exec_rec.produced_refs),
+                        tool=tool_name,
+                        params=exec_rec.validated_args or tool_args,
+                        observation="oneshot_structured_step",
+                        classification_source="explicit_tag",
+                    )
+                )
+                if exec_rec.status != "succeeded":
+                    failed = True
+                    break
+            action_outcome = "failed" if failed else "executed"
+            agent_claim = "failed" if failed else "unverified_completed"
+
+    final_refs = _default_deliverable_refs(session, case) if action_outcome == "executed" else []
+    final_reply = proposal_text or (
+        f"已按结构化一次性方案执行 {len(session.history)} 步（未进行执行后验收）。"
+        if action_outcome == "executed"
+        else "执行失败。"
+    )
+    return {
+        "proposal_text": proposal_text,
+        "simulated_confirmation": simulated_confirm,
+        "final_reply": final_reply,
+        "action_outcome": action_outcome,
+        "agent_claim": agent_claim,
+        "saw_output_image": False,
+        "llm_calls": llm_calls,
+        "first_attempt_refs": list(final_refs),
+        "final_deliverable_refs": final_refs,
+        "execution_events": events,
+    }
+
+
 async def _run_feedback_loop_core(
     case: EvalCase,
     arm: ArmConfig,
@@ -590,7 +761,10 @@ async def _run_feedback_loop_core(
                         "role": "tool",
                         "tool_call_id": tc["id"],
                         "content": json.dumps(
-                            {"ok": False, "error": "已达到步骤预算上限，请立即总结交付或说明未完成项。"},
+                            {
+                                "ok": False,
+                                "error": "已达到步骤预算上限，请立即总结交付或说明未完成项。",
+                            },
                             ensure_ascii=False,
                         ),
                     }
@@ -685,9 +859,7 @@ async def _run_feedback_loop_core(
         llm_calls.append(final_rec)
         final_reply = final_rec.text or "已达预算上限，请核对当前产物。"
         sc = (_parse_tag_value(final_reply, "SELF_CHECK") or "uncertain").lower()
-        agent_claim = (
-            "uncertain" if "uncertain" in sc else ("refuse" if "cannot" in sc else "pass")
-        )
+        agent_claim = "uncertain" if "uncertain" in sc else ("refuse" if "cannot" in sc else "pass")
 
     parsed_refs = _parse_deliver_refs(final_reply, set(session.artifacts))
     if parsed_refs:
@@ -922,7 +1094,10 @@ def _render_markdown_report(case: EvalCase, arm: ArmConfig, trace: dict[str, Any
                 f"- Step {step['step_index']} `[{ev_tag}]` `{step['tool']}` ({step['status']}, {step['latency_ms']} ms, 生图 {step['image_api_calls']} 次) "
                 f"args=`{json.dumps(step['validated_args'] or step['raw_args'], ensure_ascii=False)}` -> refs={step['produced_refs']}"
             )
-            if ev.get("observation") and ev["observation"] not in {"oneshot_plan_step", "b0_oneshot_plan"}:
+            if ev.get("observation") and ev["observation"] not in {
+                "oneshot_plan_step",
+                "b0_oneshot_plan",
+            }:
                 lines.append(f"  - 模型观察：{ev['observation']}")
             if step["error"]:
                 lines.append(f"  - error: {step['error']}")
@@ -932,7 +1107,11 @@ def _render_markdown_report(case: EvalCase, arm: ArmConfig, trace: dict[str, Any
             "",
             "## 3. 成品质量评估（与 Agent 自我判断严格分离）",
             f"- **格式/几何/OCR 硬检查（format_checks_passed）**：`{fmt['format_checks_passed']}`"
-            + ("（注意：需结合语义验收与人工盲评，绝不单凭产出图片判定达标）" if fmt["requires_semantic_verification"] else ""),
+            + (
+                "（注意：需结合语义验收与人工盲评，绝不单凭产出图片判定达标）"
+                if fmt["requires_semantic_verification"]
+                else ""
+            ),
             f"- **首次尝试产物**：`{trace['first_attempt_refs']}`",
             f"- **最终交付产物**：`{trace['final_deliverable_refs']}`",
         ]
@@ -1025,7 +1204,10 @@ async def _finalize_trace(
         if j_rec is not None:
             judge_records.append(j_rec)
         # 若发生了修正/恢复（首次尝试与最终产物不同），对首次尝试也跑独立语义质检以做前后对比
-        if outcome["first_attempt_refs"] != outcome["final_deliverable_refs"] and first_deliverables:
+        if (
+            outcome["first_attempt_refs"] != outcome["final_deliverable_refs"]
+            and first_deliverables
+        ):
             first_semantic, j_first = await run_semantic_judge_safe(
                 case,
                 judge_spec=judge_spec,
@@ -1173,6 +1355,11 @@ async def run_single(
     elif arm.mode == "oneshot":
         outcome = await asyncio.wait_for(
             _run_multimodal_oneshot(case, arm, session, budget), timeout=budget.timeout_s
+        )
+    elif arm.mode == "oneshot_structured":
+        outcome = await asyncio.wait_for(
+            _run_multimodal_oneshot_structured(case, arm, session, budget),
+            timeout=budget.timeout_s,
         )
     elif arm.mode == "loop":
         outcome = await asyncio.wait_for(

@@ -519,10 +519,14 @@ class SandboxSession:
             f"未知产物句柄：{key}（可用：canvas 或 {', '.join(self.artifacts) or '无'}）"
         )
 
-    def register_external_draft(self, data: bytes, *, ref: str = "a0", label: str = "prior_draft") -> ArtifactRecord:
+    def register_external_draft(
+        self, data: bytes, *, ref: str = "a0", label: str = "prior_draft"
+    ) -> ArtifactRecord:
         """用于失败成品恢复实验：注入上一轮生成的初稿并置为当前画布，不向模型泄露任何失败原因。"""
         meta = inspect_image_metrics(data)
-        rec = ArtifactRecord(ref=ref, tool=label, step_index=0, kind="external_draft", data=data, meta=meta)
+        rec = ArtifactRecord(
+            ref=ref, tool=label, step_index=0, kind="external_draft", data=data, meta=meta
+        )
         self.artifacts[ref] = rec
         self._set_single_layer_canvas(data, preserve_alpha=True)
         self.last_produced_refs = [ref]

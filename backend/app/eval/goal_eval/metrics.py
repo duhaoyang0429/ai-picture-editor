@@ -107,7 +107,9 @@ def inspect_image_metrics(raw: bytes) -> dict[str, Any]:
     }
 
 
-def _ocr_text_check(raw: bytes, *, must_contain: list[str], must_not_contain: list[str]) -> dict[str, Any]:
+def _ocr_text_check(
+    raw: bytes, *, must_contain: list[str], must_not_contain: list[str]
+) -> dict[str, Any]:
     """用本地 RapidOCR 客观检查促销改字类任务（如 T10 的 149 vs 199）。"""
     try:
         items = detect_text(raw)

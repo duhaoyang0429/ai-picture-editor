@@ -29,7 +29,12 @@ def test_dataset_has_15_cases_and_t10_has_ocr_check():
 
 
 def test_unknown_model_price_is_none_never_zero():
-    assert models.estimate_llm_cost_cny("gpt-6.3-astra", prompt_tokens=5000, cached_tokens=0, completion_tokens=500) is None
+    assert (
+        models.estimate_llm_cost_cny(
+            "gpt-6.3-astra", prompt_tokens=5000, cached_tokens=0, completion_tokens=500
+        )
+        is None
+    )
     assert models.estimate_image_cost_cny("unknown-image-model", 1) is None
     assert models.estimate_image_cost_cny("gpt-image-1.5", 1) == 0.3
 
