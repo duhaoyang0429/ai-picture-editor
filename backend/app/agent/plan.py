@@ -30,6 +30,7 @@ class IssueKind(enum.StrEnum):
     UNKNOWN_TOOL = "unknown_tool"
     TARGET_MISSING = "target_missing"
     AMBIGUOUS_LAYER = "ambiguous_layer"
+    AMBIGUOUS_SOURCE = "ambiguous_source"
     WRONG_LAYER_KIND = "wrong_layer_kind"
     STRUCTURE = "structure"
 
@@ -53,7 +54,7 @@ class PlanIssue:
 
     @property
     def needs_clarification(self) -> bool:
-        return self.kind is IssueKind.AMBIGUOUS_LAYER
+        return self.kind in {IssueKind.AMBIGUOUS_LAYER, IssueKind.AMBIGUOUS_SOURCE}
 
 
 class PlanError(Exception):
@@ -209,11 +210,34 @@ def validate(
         checked.append({**step, "tool": spec.name, "params": params})
 
     try:
-        return assemble(checked)
+        steps = assemble(checked)
     except PlanError as exc:
-        raise PlanValidationError(
-            PlanIssue(kind=IssueKind.STRUCTURE, message=str(exc))
-        ) from exc
+        raise PlanValidationError(PlanIssue(kind=IssueKind.STRUCTURE, message=str(exc))) from exc
+    for i, step in enumerate(steps):
+        if step["tool"] != "prepare_delivery_sizes":
+            continue
+        previous = steps[i - 1] if i else None
+        has_marketing = previous is not None and previous["tool"] == "generate_marketing"
+        # 在确认前固化来源。单独出尺寸以及明确指定画布的请求保持原行为。
+        if has_marketing and "source" not in (raw[i].get("params") or {}):
+            step["params"]["source"] = "previous_marketing"
+        if step["params"]["source"] == "canvas":
+            continue
+        if not has_marketing or previous["id"] not in step["depends_on"]:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.STRUCTURE,
+                    message="出尺寸需要先生成一张营销图，或明确选择当前画布。",
+                )
+            )
+        if previous["params"]["count"] != 1:
+            raise PlanValidationError(
+                PlanIssue(
+                    kind=IssueKind.AMBIGUOUS_SOURCE,
+                    message="要先生成多张候选供你挑选，还是只生成一张并直接适配尺寸？",
+                )
+            )
+    return steps
 
 
 def ready(steps: list[dict]) -> list[dict]:

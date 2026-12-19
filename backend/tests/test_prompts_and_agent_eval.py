@@ -221,7 +221,8 @@ def test_eval_agent_cli_handles_missing_dataset(tmp_path: Path, capsys):
 
 
 def test_few_shot_examples_match_tool_schemas_and_do_not_leak_eval_cases():
-    assert PLANNER_SYSTEM.version == "1.4.0"
+    assert PLANNER_SYSTEM.version == "1.5.0"
+    assert 'source="previous_marketing"' in PLANNER_SYSTEM.template
     assert "确实缺少的前置步骤" in PLANNER_SYSTEM.template
     assert "必填信息仍缺失" in PLANNER_SYSTEM.template
     assert "一次性规划器" in PLANNER_SYSTEM.template
@@ -297,9 +298,7 @@ async def test_graph_run_accumulates_tokens_and_repair_attempts(monkeypatch):
 
 
 async def test_eval_report_tracks_tokens_cache_retries_and_baseline_diff(tmp_path: Path):
-    cases = load_agent_cases(
-        case_ids={"route_flip_vs_rotate_flip", "refuse_unrelated_poetry"}
-    )
+    cases = load_agent_cases(case_ids={"route_flip_vs_rotate_flip", "refuse_unrelated_poetry"})
 
     async def runner_v0(goal: str, context: str, memory=(), *, document=None) -> PlanResult:
         if "绝句" in goal:

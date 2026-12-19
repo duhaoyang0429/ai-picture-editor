@@ -1,17 +1,22 @@
 import enum
+import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import storage
 from app.edits.pixels import letterbox, resize_to
+from app.models import AgentRun
 from app.models.asset import AssetKind, AssetSource
-from app.models.tool_run import ToolRun
+from app.models.tool_run import RunStatus, ToolRun
 from app.prompts import MARKETING_PROMPTS
 from app.providers import EditRequest, get_image_provider
 from app.ratios import DELIVERY_RATIOS, Ratio, size_of
 from app.services import assets, runs
 from app.tools.base import ToolSpec
-from app.tools.context import flatten_session, require_session
+from app.tools.context import UserActionRequired, flatten_session, require_session
 
 
 class MarketingKind(enum.StrEnum):
@@ -31,6 +36,10 @@ class GenerateMarketingIn(BaseModel):
 
 
 class PrepareDeliverySizesIn(BaseModel):
+    source: Literal["canvas", "previous_marketing"] = Field(
+        default="canvas",
+        description="canvas 使用当前画布，previous_marketing 使用紧邻上一步生成的唯一营销图。",
+    )
     ratios: list[Ratio] = Field(
         default_factory=lambda: list(DELIVERY_RATIOS),
         min_length=1,
@@ -109,11 +118,55 @@ async def generate_marketing_exec(session: AsyncSession, run: ToolRun) -> dict:
     )
 
 
+async def _previous_marketing(session: AsyncSession, run: ToolRun) -> bytes:
+    """只认本轮已完成的前一步。图片墙顺序、画布和模型传入的素材 ID 都不可信。"""
+    plan = await session.scalar(
+        select(AgentRun.plan).where(
+            AgentRun.user_id == run.user_id,
+            AgentRun.session_id == run.session_id,
+            AgentRun.plan.contains([{"run_id": str(run.id)}]),
+        )
+    )
+    active = [step for step in plan or [] if not step.get("superseded")]
+    index = next((i for i, step in enumerate(active) if step.get("run_id") == str(run.id)), -1)
+    if index < 1:
+        raise UserActionRequired("没有可用的上一步营销图，请先选图再出尺寸。")
+    step = active[index - 1]
+    if (
+        step["tool"] != "generate_marketing"
+        or step["status"] != "succeeded"
+        or not step.get("run_id")
+        or step["id"] not in active[index]["depends_on"]
+    ):
+        raise UserActionRequired("上一步营销图尚未完成，已停止生成投放尺寸。")
+    previous = await session.get(ToolRun, uuid.UUID(step["run_id"]))
+    if (
+        previous is None
+        or previous.user_id != run.user_id
+        or previous.session_id != run.session_id
+        or previous.tool != "generate_marketing"
+        or previous.status != RunStatus.SUCCEEDED
+        or previous.params.get("count") != 1
+    ):
+        raise UserActionRequired("无法核实上一步营销图，请先选图再出尺寸。")
+    ids = (previous.result or {}).get("asset_ids")
+    if not isinstance(ids, list) or len(ids) != 1:
+        raise UserActionRequired("没有唯一的营销图，请先选图再出尺寸。")
+    asset = await assets.get_for_user(session, run.user_id, uuid.UUID(ids[0]))
+    if asset is None or asset.kind != AssetKind.MARKETING:
+        raise UserActionRequired("上一步营销图不可用，请重新选图。")
+    return await storage.get(asset.storage_key)
+
+
 async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> dict:
     record = await require_session(session, run)
     ratios = _unique([Ratio(value) for value in run.params["ratios"]])
-    await runs.report(session, run, 20, "读取画布")
-    source = await flatten_session(session, record)
+    if run.params.get("source") == "previous_marketing":
+        await runs.report(session, run, 20, "读取上一步营销图")
+        source = await _previous_marketing(session, run)
+    else:
+        await runs.report(session, run, 20, "读取画布")
+        source = await flatten_session(session, record)
     images: list[bytes] = []
     variants: list[dict] = []
     total = len(ratios)
@@ -144,10 +197,13 @@ PREPARE_DELIVERY_SIZES = ToolSpec(
     name="prepare_delivery_sizes",
     label="投放尺寸",
     description=(
-        "把当前画布完整放入投放比例，不裁切、不改画面，只进图片墙。"
+        "把当前画布或上一步的单张营销图完整放入投放比例，不裁切、不改画面，只进图片墙。"
         "默认一次出 1:1、4:5、9:16。用户说改尺寸、出投放物料时用这个，不要用 crop_canvas。"
     ),
     params=PrepareDeliverySizesIn,
+    detail=lambda p: (
+        "用上一步营销图出投放尺寸" if p.get("source") == "previous_marketing" else "投放尺寸"
+    ),
     handler=prepare_delivery_sizes_exec,
     queued=False,
     session_required=True,

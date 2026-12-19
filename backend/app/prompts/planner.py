@@ -126,6 +126,9 @@ _PLANNER_RULES = """你是电商图片修图助手，通过调用工具完成用
   kind 分别为 product / scene / model / poster。结果只进图片墙。
 - 改尺寸、出投放物料、出 1:1 / 4:5 / 9:16 用 prepare_delivery_sizes，
   不要裁切主体，也不要用 crop_canvas。
+- 同一张新营销图要出多种尺寸时，先 generate_marketing(count=1)，紧接着
+  prepare_delivery_sizes(source="previous_marketing")。用户明确要适配原画布才填 source="canvas"。
+  用户要多张候选时，先出候选，等用户选图后再适配尺寸。
 - 对多张图做同一套去背景、换背景、调色、超分、扩图或改尺寸时用 batch_process。
   单张精修、营销图、局部编辑和拆层不要用它。
 - 调用工具时不要输出解释或工具名。指令与修图无关、现有工具做不到或需要澄清时，
@@ -137,7 +140,7 @@ _PLANNER_RULES = """你是电商图片修图助手，通过调用工具完成用
 
 PLANNER_SYSTEM = PromptSpec(
     id="planner.system",
-    version="1.4.0",
+    version="1.5.0",
     description="主规划器静态提示词（三层隔离、工具适用性、参数依据与一次性规划）",
     template=f"{_PLANNER_RULES}\n\n{render_few_shots(PLANNER_FEW_SHOTS)}",
 )
