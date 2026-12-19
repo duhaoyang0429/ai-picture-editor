@@ -138,6 +138,8 @@ class OpenAIImageProvider(ImageProvider):
                 kwargs["output_format"] = "png"
                 if self._fidelity in {"high", "low"}:
                     kwargs["input_fidelity"] = self._fidelity
+                if request.background != "auto":
+                    kwargs["background"] = request.background
             response = await client.images.edit(**kwargs)
         except Exception as exc:
             raise ProviderError(f"OpenAI 图像编辑失败：{exc}") from exc

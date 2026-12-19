@@ -14,6 +14,7 @@ from app.queue import enqueue
 from app.services import assets, runs, sessions
 from app.tools import UnknownTool, spec_of
 from app.tools.context import FailureKind, ToolError
+from app.tools.receipt import build_success_receipt
 
 TASK = "run_tool"
 
@@ -213,24 +214,35 @@ _verified_result = verified_result
 
 
 async def _record(session: AsyncSession, run: ToolRun, result: dict) -> None:
-    run.result = result
-    run.recorded_at = datetime.now(UTC)
-
-    if run.session_id is None:
-        await session.commit()
-        return
-
-    try:
-        record = await sessions.load_fresh(session, run.session_id)
-    except sessions.SessionNotFound:
-        await session.commit()
-        return
+    record = None
+    if run.session_id is not None:
+        try:
+            record = await sessions.load_fresh(session, run.session_id)
+        except sessions.SessionNotFound:
+            record = None
 
     produced = await _assets(session, run.user_id, result.get("asset_ids", []))
     adopt_id = result.get("adopt_asset_id")
     current = next((asset for asset in produced if str(asset.id) == adopt_id), None)
     raw_document = result.get("document")
     document = LayerDocument.model_validate(raw_document) if raw_document else None
+
+    if "receipt" not in result:
+        result["receipt"] = await build_success_receipt(
+            run,
+            record,
+            result,
+            produced=produced,
+            document=document,
+            current=current,
+        )
+
+    run.result = dict(result)
+    run.recorded_at = datetime.now(UTC)
+
+    if record is None:
+        await session.commit()
+        return
 
     if document is not None or current is not None:
         await sessions.apply_edit(

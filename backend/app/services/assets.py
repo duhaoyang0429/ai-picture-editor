@@ -1,5 +1,5 @@
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,11 +7,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import storage
 from app.models import Asset, EditSession, SessionAsset
 from app.models.asset import AssetKind, AssetSource
-from app.services.images import ImageMeta, probe
+from app.services.images import ImageMeta, ImageMetrics, probe
 
 # 遮罩、抠图层是会话内部产物，创作页历史素材不单独摊开
 _WORKING = {AssetKind.MASK, AssetKind.SUBJECT, AssetKind.BACKGROUND}
 ORPHAN_TITLE = "未归入会话"
+_METRICS_CACHE_LIMIT = 256
+_METRICS_CACHE: OrderedDict[uuid.UUID, ImageMetrics] = OrderedDict()
+
+
+def cache_metrics(asset_id: uuid.UUID, metrics: ImageMetrics | None) -> None:
+    if metrics is None:
+        return
+    _METRICS_CACHE[asset_id] = metrics
+    _METRICS_CACHE.move_to_end(asset_id)
+    while len(_METRICS_CACHE) > _METRICS_CACHE_LIMIT:
+        _METRICS_CACHE.popitem(last=False)
+
+
+def get_cached_metrics(asset_id: uuid.UUID) -> ImageMetrics | None:
+    return _METRICS_CACHE.get(asset_id)
 
 
 def _storage_key(user_id: uuid.UUID, asset_id: uuid.UUID, extension: str) -> str:
@@ -47,6 +62,7 @@ async def create_from_bytes(
     )
     session.add(asset)
     await session.commit()
+    cache_metrics(asset_id, meta.metrics)
     return asset
 
 

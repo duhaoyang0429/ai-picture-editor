@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 
 ProgressCallback = Callable[[int, str], Awaitable[None]]
 
@@ -29,6 +29,7 @@ class EditRequest:
     width: int | None = None
     height: int | None = None
     negative_prompt: str | None = None
+    background: Literal["auto", "opaque", "transparent"] = "auto"
 
 
 class ImageProvider(Protocol):
