@@ -150,6 +150,34 @@ def resize_to(data: bytes, width: int, height: int) -> bytes:
     return _png(image)
 
 
+def fit_cover(data: bytes, width: int, height: int) -> bytes:
+    """等比缩放并居中裁切到目标尺寸，避免非等比拉伸造成商品变形。"""
+    image = Image.open(io.BytesIO(data)).convert("RGBA")
+    if image.size == (width, height):
+        return _png(image)
+    scale = max(width / image.width, height / image.height)
+    scaled_w = max(width, int(round(image.width * scale)))
+    scaled_h = max(height, int(round(image.height * scale)))
+    resized = image.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    left = (scaled_w - width) // 2
+    top = (scaled_h - height) // 2
+    cropped = resized.crop((left, top, left + width, top + height))
+    return _png(cropped)
+
+
+def transparent_pixel_ratio(data: bytes, *, alpha_threshold: int = 250) -> float:
+    """统计 alpha 低于阈值的像素占比，用于区分透明抠图与近不透明边缘像素。"""
+    with Image.open(io.BytesIO(data)) as raw:
+        if "A" not in raw.getbands() and "transparency" not in raw.info:
+            return 0.0
+        alpha = raw.convert("RGBA").getchannel("A")
+        hist = alpha.histogram()
+        total = alpha.width * alpha.height
+        if total <= 0:
+            return 0.0
+        return sum(hist[:alpha_threshold]) / total
+
+
 def encode(data: bytes, image_format: str) -> bytes:
     """按格式输出。JPG 铺白底，去掉透明通道。"""
     image = Image.open(io.BytesIO(data)).convert("RGBA")
@@ -170,10 +198,20 @@ def letterbox(
     *,
     preserve_alpha: bool = False,
 ) -> bytes:
-    """完整放入目标画幅，不裁切，空白居中留白。"""
+    """完整放入目标画幅，不裁切，空白居中留白。
+
+    - preserve_alpha=False（默认）：透明区域（含同尺寸透明抠图）会合成到 fill 背景色上；
+    - preserve_alpha=True：保留原图内部 alpha 像素，不与 fill 二次混合
+      （适合近不透明营销图或显式保留透明的场景）。
+    """
     source = Image.open(io.BytesIO(data)).convert("RGBA")
+    min_alpha = source.getchannel("A").getextrema()[0]
     if source.size == (width, height):
-        return _png(source)
+        if preserve_alpha or min_alpha == 255:
+            return _png(source)
+        canvas = Image.new("RGBA", (width, height), fill)
+        canvas.paste(source, (0, 0), source)
+        return _png(canvas)
     scale = min(width / source.width, height / source.height)
     size = (
         max(1, int(round(source.width * scale))),
@@ -181,10 +219,23 @@ def letterbox(
     )
     placed = source.resize(size, Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (width, height), fill)
-    # 沿用已生成的营销图时只填边框，避免把图内的半透明像素再次与白底混合。
+    # 沿用已生成的近不透明营销图时只填边框，避免把图内的半透明边缘像素再次与白底混合。
     offset = ((width - size[0]) // 2, (height - size[1]) // 2)
     canvas.paste(placed, offset, None if preserve_alpha else placed)
     return _png(canvas)
+
+
+def prepare_delivery_frame(
+    data: bytes,
+    width: int,
+    height: int,
+    *,
+    preserve_near_opaque: bool = False,
+) -> bytes:
+    """投放尺寸统一适配入口：透明抠图强制铺纯白底，近不透明营销图保留原边缘像素。"""
+    is_cutout = transparent_pixel_ratio(data, alpha_threshold=128) >= 0.005
+    preserve_alpha = preserve_near_opaque and not is_cutout
+    return letterbox(data, width, height, preserve_alpha=preserve_alpha)
 
 
 def _png(image: Image.Image) -> bytes:

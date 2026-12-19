@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.edits.pixels import fit_cover
 from app.edits.split import already_split
 from app.layers import BACKGROUND_LAYER_ID, LayerDocument, LayerKind
 from app.models.asset import AssetKind, AssetSource
@@ -93,7 +94,8 @@ async def expand_canvas_exec(session: AsyncSession, run: ToolRun) -> dict:
         EditRequest(prompt=run.params["prompt"], image=source, width=width, height=height),
         on_progress=lambda progress, stage: _progress(session, run, progress, stage),
     )
-    return await _store(session, run, images, adopt_first=not _layered(canvas))
+    fitted = [fit_cover(data, width, height) for data in images]
+    return await _store(session, run, fitted, adopt_first=not _layered(canvas))
 
 
 async def upscale_image_exec(session: AsyncSession, run: ToolRun) -> dict:

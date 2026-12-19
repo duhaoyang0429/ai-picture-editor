@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import storage
-from app.edits.pixels import letterbox, resize_to
+from app.edits.pixels import fit_cover, prepare_delivery_frame
 from app.models import AgentRun
 from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import RunStatus, ToolRun
@@ -44,11 +44,7 @@ class PrepareDeliverySizesIn(BaseModel):
         default_factory=lambda: list(DELIVERY_RATIOS),
         min_length=1,
         max_length=len(Ratio),
-        description="要输出的投放比例。默认 1:1、4:5、9:16。主体不被裁切。",
-    )
-    prompt: str = Field(
-        default="自然延伸画面边缘，保持主体完整，不要裁切商品",
-        max_length=500,
+        description="要输出的投放比例。默认 1:1、4:5、9:16。纯白留白适配，主体不被裁切。",
     )
 
 
@@ -106,7 +102,7 @@ async def generate_marketing_exec(session: AsyncSession, run: ToolRun) -> dict:
         ),
         on_progress=lambda progress, stage: _progress(session, run, progress, stage),
     )
-    fitted = [resize_to(data, width, height) for data in images]
+    fitted = [fit_cover(data, width, height) for data in images]
     await runs.report(session, run, 95, "营销图已加入图片墙")
     return await _store(
         session,
@@ -174,7 +170,9 @@ async def prepare_delivery_sizes_exec(session: AsyncSession, run: ToolRun) -> di
     for index, ratio in enumerate(ratios):
         width, height = size_of(ratio)
         await runs.report(session, run, 30 + int(60 * index / total), f"适配 {ratio.value}")
-        images.append(letterbox(source, width, height, preserve_alpha=use_marketing))
+        images.append(
+            prepare_delivery_frame(source, width, height, preserve_near_opaque=use_marketing)
+        )
         variants.append({"kind": "export", "ratio": ratio.value, "width": width, "height": height})
     await runs.report(session, run, 95, "投放尺寸已加入图片墙")
     return await _store(session, run, images, kind=AssetKind.EXPORT, variants=variants)
@@ -198,8 +196,10 @@ PREPARE_DELIVERY_SIZES = ToolSpec(
     name="prepare_delivery_sizes",
     label="投放尺寸",
     description=(
-        "把当前画布或上一步的单张营销图完整放入投放比例，不裁切、不改画面，只进图片墙。"
-        "默认一次出 1:1、4:5、9:16。用户说改尺寸、出投放物料时用这个，不要用 crop_canvas。"
+        "仅用纯白留白（letterbox）把图片完整居中放入指定投放比例，不裁切、不做生成式扩图，"
+        "只进图片墙，仅适用于白底图。默认一次出 1:1、4:5、9:16。"
+        "非白底或需要自然延展画面铺满、不留白边时，请使用 expand_canvas，"
+        "不要用本工具或 crop_canvas。"
     ),
     params=PrepareDeliverySizesIn,
     detail=lambda p: (

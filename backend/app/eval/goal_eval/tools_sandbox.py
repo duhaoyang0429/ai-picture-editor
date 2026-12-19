@@ -714,7 +714,7 @@ class SandboxSession:
             refs = []
             variants = []
             for data in images:
-                fitted = pixels.resize_to(data, width, height)
+                fitted = pixels.fit_cover(data, width, height)
                 art = self._register_artifact(
                     tool=tool,
                     step_index=step_index,
@@ -735,18 +735,6 @@ class SandboxSession:
         if tool == "prepare_delivery_sizes":
             source_ref_raw = params.get("source_ref", "canvas")
             source, resolved = self.resolve_source_bytes(source_ref_raw)
-            src_metrics = inspect_image_metrics(source)
-            is_cutout = bool(src_metrics["has_alpha_transparency"])
-            if is_cutout:
-                # 透明抠图做白底投放适配时，无论目标尺寸是否与原图相同，都必须合成到纯白不透明画布上
-                with Image.open(io.BytesIO(source)) as src_img:
-                    rgba = src_img.convert("RGBA")
-                    flat_white = Image.new("RGBA", rgba.size, WHITE)
-                    flat_white.paste(rgba, (0, 0), rgba)
-                    buf = io.BytesIO()
-                    flat_white.save(buf, format="PNG")
-                    source = buf.getvalue()
-            preserve_alpha = (resolved != "canvas") and (not is_cutout)
             seen: list[Ratio] = []
             for r in params["ratios"]:
                 ratio = Ratio(r)
@@ -756,7 +744,9 @@ class SandboxSession:
             variants = []
             for ratio in seen:
                 w, h = size_of(ratio)
-                out = pixels.letterbox(source, w, h, preserve_alpha=preserve_alpha)
+                out = pixels.prepare_delivery_frame(
+                    source, w, h, preserve_near_opaque=(resolved != "canvas")
+                )
                 art = self._register_artifact(
                     tool=tool,
                     step_index=step_index,
@@ -785,7 +775,7 @@ class SandboxSession:
                     EditRequest(prompt=params["prompt"], image=source, width=tw, height=th)
                 )
             )[0]
-            fitted = pixels.resize_to(edited, tw, th)
+            fitted = pixels.fit_cover(edited, tw, th)
             art = self._register_artifact(
                 tool=tool,
                 step_index=step_index,

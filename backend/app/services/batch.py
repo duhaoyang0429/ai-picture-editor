@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import storage
-from app.edits.pixels import adjust, encode, letterbox, remove_background
+from app.edits.pixels import adjust, encode, fit_cover, prepare_delivery_frame, remove_background
 from app.models import Asset, ToolRun
 from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import RunStatus
@@ -50,6 +50,7 @@ async def apply_op(data: bytes, operation: BatchOpIn) -> list[bytes]:
     if operation.tool == "adjust_image":
         params = AdjustIn.model_validate(operation.params).model_dump()
         params.pop("layer_id", None)
+        params.pop("artifact_ref", None)
         values = {key: value for key, value in params.items() if value}
         return [await asyncio.to_thread(lambda: adjust(data, **values))]
     if operation.tool == "upscale_image":
@@ -69,13 +70,14 @@ async def apply_op(data: bytes, operation: BatchOpIn) -> list[bytes]:
         parsed = ExpandCanvasIn.model_validate(operation.params)
         meta = probe(data)
         width, height = cover_size(meta.width, meta.height, parsed.ratio)
-        return await get_image_provider().edit(
+        images = await get_image_provider().edit(
             EditRequest(prompt=parsed.prompt, image=data, width=width, height=height)
         )
+        return [fit_cover(image, width, height) for image in images]
     if operation.tool == "prepare_delivery_sizes":
         parsed = PrepareDeliverySizesIn.model_validate(operation.params or {})
         ratios = _unique_ratios(parsed.ratios or list(DELIVERY_RATIOS))
-        return [letterbox(data, *size_of(ratio)) for ratio in ratios]
+        return [prepare_delivery_frame(data, *size_of(ratio)) for ratio in ratios]
     raise ValueError(f"批量不支持 {operation.tool}")
 
 
