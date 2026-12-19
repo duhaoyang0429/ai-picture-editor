@@ -31,15 +31,19 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-secret-please-change-in-production"
     jwt_ttl_hours: int = 24
 
-    # image provider: mock | dashscope
+    # image provider: mock | dashscope | openai
     image_provider: str = "mock"
     dashscope_api_key: str = ""
     # 业务空间专属域名为 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
     text_to_image_model: str = "qwen-image-3.0-pro"
     image_edit_model: str = "qwen-image-edit-max"
-    planner_provider: Literal["dashscope", "deepseek"] = "dashscope"
+    openai_image_quality: str = "medium"
+    openai_image_fidelity: str = "high"
+    planner_provider: Literal["dashscope", "deepseek", "openai"] = "dashscope"
     deepseek_api_key: str = ""
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
     planner_model: str = "qwen-plus"
     # auto：有 rembg 用 rembg，否则四角抠图；测试强制 corner 以免下载模型
     matting_provider: str = "auto"

@@ -33,23 +33,33 @@ def planner():
     """绑定全部已注册工具的规划模型。工具增减无需改动此处。"""
     settings = get_settings()
     use_deepseek = settings.planner_provider == "deepseek"
+    use_openai = settings.planner_provider == "openai"
     if use_deepseek:
         api_key = settings.deepseek_api_key
         base_url = "https://api.deepseek.com"
         if not api_key:
             raise PlannerUnavailable("未配置 DEEPSEEK_API_KEY，对话指令不可用")
+    elif use_openai:
+        api_key = settings.openai_api_key
+        base = (settings.openai_base_url or "https://api.openai.com/v1").rstrip("/")
+        base_url = f"{base}/v1" if base.count("/") == 2 else base
+        if not api_key:
+            raise PlannerUnavailable("未配置 OPENAI_API_KEY，对话指令不可用")
     else:
         api_key = settings.dashscope_api_key
         base_url = f"{settings.dashscope_base_url}{_COMPATIBLE_PATH}"
         if not api_key:
             raise PlannerUnavailable("未配置 DASHSCOPE_API_KEY，对话指令不可用")
 
-    model = ChatOpenAI(
-        model=settings.planner_model,
-        api_key=api_key,
-        base_url=base_url,
+    kwargs: dict = {
+        "model": settings.planner_model,
+        "api_key": api_key,
+        "base_url": base_url,
+    }
+    if use_deepseek:
         # 关闭深度思考以降低交互首字延迟（TTFT），由静态 Few-Shot 示例与 verify 护栏保障多步稳定性
-        extra_body={"thinking": {"type": "disabled"}} if use_deepseek else None,
-        temperature=0,
-    )
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    if not (use_openai and settings.planner_model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))):
+        kwargs["temperature"] = 0
+    model = ChatOpenAI(**kwargs)
     return model.bind_tools([_schema_of(spec) for spec in SPECS])
