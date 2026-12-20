@@ -34,7 +34,7 @@ from app.services import images as image_service
 from app.services import runs as runs_service
 from app.services import sessions as session_service
 from app.services import tools as tool_service
-from app.tools import artifacts, enhance, marketing, retouch
+from app.tools import artifacts, enhance, marketing, region, retouch
 from app.tools.context import FailureKind, ToolError, UserActionRequired
 from app.tools.receipt import build_failure_receipt
 
@@ -667,6 +667,23 @@ async def test_openai_image_provider_forwards_explicit_background(monkeypatch):
     captured.clear()
     await provider.edit(EditRequest(prompt="test", image=sample_png))
     assert "background" not in captured
+
+
+def test_region_edit_request_adapts_to_input_transparency():
+    opaque_img = _make_png((200, 200), (255, 255, 255, 255), box=(60, 60, 140, 140))
+    req_opaque = region.build_region_edit_request(
+        opaque_img, is_replace=True, prompt="改价格为¥149", has_selection_mask=False
+    )
+    assert req_opaque.background == "opaque"
+    assert "透明区域仍然透明" not in req_opaque.prompt
+    assert "原有不透明背景" in req_opaque.prompt
+
+    cutout_img = _make_png((200, 200), (0, 0, 0, 0), box=(60, 60, 140, 140))
+    req_cutout = region.build_region_edit_request(
+        cutout_img, is_replace=True, prompt="换成金色材质", has_selection_mask=False
+    )
+    assert req_cutout.background == "auto"
+    assert "透明区域仍然透明" in req_cutout.prompt
 
 
 async def test_oneshot_structured_arm_executes_multi_step_array(monkeypatch):

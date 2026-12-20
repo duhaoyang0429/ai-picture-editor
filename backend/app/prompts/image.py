@@ -33,8 +33,18 @@ IMAGE_REPLACE_REGION_SCOPED = PromptSpec(
 IMAGE_REPLACE_REGION_WHOLE = PromptSpec(
     id="image.replace_region_whole",
     version="1.0.0",
-    description="局部替换（无选区整层）",
+    description="局部替换（无选区整层，含透明通道图层）",
     template="{prompt}。保持构图、透视与画幅不变，透明区域仍然透明。",
+)
+
+IMAGE_REPLACE_REGION_WHOLE_OPAQUE = PromptSpec(
+    id="image.replace_region_whole_opaque",
+    version="1.0.0",
+    description="局部替换（无选区整层，不透明图层）",
+    template=(
+        "{prompt}。保持构图、透视与画幅不变，"
+        "未修改区域及原有不透明背景必须完整保留，不要移除背景或变为透明。"
+    ),
 )
 
 IMAGE_RECONSTRUCT_HOLE = PromptSpec(
@@ -104,6 +114,7 @@ IMAGE_PROMPTS: tuple[PromptSpec, ...] = (
     IMAGE_ERASE_WHOLE,
     IMAGE_REPLACE_REGION_SCOPED,
     IMAGE_REPLACE_REGION_WHOLE,
+    IMAGE_REPLACE_REGION_WHOLE_OPAQUE,
     IMAGE_RECONSTRUCT_HOLE,
     IMAGE_UPSCALE,
     IMAGE_MARKETING_PRODUCT,

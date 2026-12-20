@@ -2,6 +2,7 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.edits.mask import apply_masked
+from app.edits.pixels import transparent_pixel_ratio
 from app.edits.split import EmptyCut, alpha_mask
 from app.layers import Layer, LayerDocument
 from app.models.asset import AssetKind
@@ -11,6 +12,7 @@ from app.prompts import (
     IMAGE_ERASE_WHOLE,
     IMAGE_REPLACE_REGION_SCOPED,
     IMAGE_REPLACE_REGION_WHOLE,
+    IMAGE_REPLACE_REGION_WHOLE_OPAQUE,
 )
 from app.providers import EditRequest, get_image_provider
 from app.services import runs, selections
@@ -51,7 +53,38 @@ def _region(source: bytes, mask: bytes | None, layer: Layer, canvas: tuple[int, 
         raise ToolError("选区没有覆盖到该图层") from exc
 
 
-async def _edit_region(session: AsyncSession, run: ToolRun, *, scoped: str, whole: str) -> dict:
+def build_region_edit_request(
+    source: bytes,
+    *,
+    is_replace: bool,
+    prompt: str,
+    has_selection_mask: bool,
+) -> EditRequest:
+    """按输入图层客观透明属性构造局部编辑请求：不透明图强制保底，透明图层保留透明区。"""
+    is_opaque = transparent_pixel_ratio(source, alpha_threshold=250) < 0.005
+    if is_replace:
+        if has_selection_mask:
+            rendered = IMAGE_REPLACE_REGION_SCOPED.render(prompt=prompt)
+        elif is_opaque:
+            rendered = IMAGE_REPLACE_REGION_WHOLE_OPAQUE.render(prompt=prompt)
+        else:
+            rendered = IMAGE_REPLACE_REGION_WHOLE.render(prompt=prompt)
+    else:
+        asked = prompt.strip()
+        if has_selection_mask:
+            rendered = asked or IMAGE_ERASE_SCOPED.template
+        else:
+            rendered = asked or IMAGE_ERASE_WHOLE.template
+    return EditRequest(
+        prompt=rendered,
+        image=source,
+        background="opaque" if is_opaque else "auto",
+    )
+
+
+async def _edit_region(
+    session: AsyncSession, run: ToolRun, *, is_replace: bool, prompt: str
+) -> dict:
     """按「图层 × 选区」改一层：有选区只改选区内，没选区改整层。"""
     record = await require_session(session, run)
     if run.params.get("revision") not in (None, record.revision):
@@ -65,9 +98,15 @@ async def _edit_region(session: AsyncSession, run: ToolRun, *, scoped: str, whol
     source = await layer_image(session, record, layer)
     local_mask = _region(source, mask, layer, (document.width, document.height))
     await runs.report(session, run, 40, "局部生成")
+    request = build_region_edit_request(
+        source,
+        is_replace=is_replace,
+        prompt=prompt,
+        has_selection_mask=mask is not None,
+    )
     edited = (
         await get_image_provider().edit(
-            EditRequest(prompt=whole if mask is None else scoped, image=source),
+            request,
             on_progress=lambda progress, stage: runs.report(session, run, progress, stage),
         )
     )[0]
@@ -78,22 +117,20 @@ async def _edit_region(session: AsyncSession, run: ToolRun, *, scoped: str, whol
 
 
 async def erase_region_exec(session: AsyncSession, run: ToolRun) -> dict:
-    asked = run.params.get("prompt")
     return await _edit_region(
         session,
         run,
-        scoped=asked or IMAGE_ERASE_SCOPED.template,
-        whole=asked or IMAGE_ERASE_WHOLE.template,
+        is_replace=False,
+        prompt=run.params.get("prompt") or "",
     )
 
 
 async def replace_region_exec(session: AsyncSession, run: ToolRun) -> dict:
-    what = run.params["prompt"]
     return await _edit_region(
         session,
         run,
-        scoped=IMAGE_REPLACE_REGION_SCOPED.render(prompt=what),
-        whole=IMAGE_REPLACE_REGION_WHOLE.render(prompt=what),
+        is_replace=True,
+        prompt=run.params["prompt"],
     )
 
 

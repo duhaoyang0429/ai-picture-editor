@@ -46,14 +46,13 @@ from app.layers import (
     resolve_unique_layer,
 )
 from app.prompts import (
-    IMAGE_ERASE_WHOLE,
     IMAGE_RECONSTRUCT_HOLE,
     IMAGE_REPLACE_BACKGROUND,
-    IMAGE_REPLACE_REGION_WHOLE,
     MARKETING_PROMPTS,
 )
 from app.providers import EditRequest, GenerateRequest, ImageProvider, get_image_provider
 from app.ratios import DELIVERY_RATIOS, Ratio, cover_size, size_of
+from app.tools.region import build_region_edit_request
 
 CLOUD_IMAGE_TOOLS = frozenset(
     {
@@ -923,13 +922,14 @@ class SandboxSession:
                 source = self.blobs[target_layer.asset_id]  # type: ignore[index]
                 resolved = f"canvas:{target_layer.id}"
 
-            if tool == "erase_region":
-                prompt = (params.get("prompt") or "").strip() or IMAGE_ERASE_WHOLE.template
-            else:
-                prompt = IMAGE_REPLACE_REGION_WHOLE.render(prompt=params["prompt"])
-
             self._consume_image_budget(1)
-            edited = (await self._get_provider().edit(EditRequest(prompt=prompt, image=source)))[0]
+            req = build_region_edit_request(
+                source,
+                is_replace=(tool == "replace_region"),
+                prompt=params.get("prompt") or "",
+                has_selection_mask=False,
+            )
+            edited = (await self._get_provider().edit(req))[0]
             mask = alpha_mask(source)
             output = apply_masked(source, edited, mask)
             updated = False
