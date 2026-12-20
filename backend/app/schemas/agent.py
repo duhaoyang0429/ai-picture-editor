@@ -36,7 +36,9 @@ class PlanStepOut(BaseModel):
     id: str
     tool: str
     label: str
+    params: dict[str, Any] = {}
     depends_on: list[str] = []
+    observe_after: bool = False
     run_id: uuid.UUID | None = None
     status: str = "pending"
 
@@ -47,7 +49,9 @@ class PlanStepOut(BaseModel):
             id=step.get("id") or step["tool"],
             tool=step["tool"],
             label=label_of(step["tool"], step.get("params")),
+            params=dict(step.get("params") or {}),
             depends_on=list(step.get("depends_on") or []),
+            observe_after=bool(step.get("observe_after")),
             run_id=uuid.UUID(run_id) if run_id else None,
             status=step.get("status") or ("succeeded" if run_id else "pending"),
         )
@@ -89,6 +93,7 @@ class TurnOut(BaseModel):
     budget: dict[str, Any] | None = None
     pending_reconfirm: dict[str, Any] | None = None
     verification: dict[str, Any] | None = None
+    observations: list[dict[str, Any]] | None = None
 
     @classmethod
     def of(cls, turn: AgentRun) -> "TurnOut":
@@ -98,6 +103,14 @@ class TurnOut(BaseModel):
             None,
         )
         goal_state = load_goal_state(getattr(turn, "goal_state", None))
+        pending_reconfirm: dict[str, Any] | None = None
+        if goal_state is not None and goal_state.pending_reconfirm is not None:
+            pending_reconfirm = goal_state.pending_reconfirm.model_dump(mode="json")
+            pending_reconfirm["proposed_step_labels"] = [
+                label_of(str(step.get("tool") or ""), step.get("params"))
+                for step in (pending_reconfirm.get("proposed_steps") or [])
+                if isinstance(step, dict) and step.get("tool")
+            ]
         return cls(
             id=turn.id,
             revision=turn.revision,
@@ -123,14 +136,15 @@ class TurnOut(BaseModel):
             ),
             scope=dict(goal_state.scope) if goal_state and goal_state.scope else None,
             budget=budget_summary(goal_state) if goal_state is not None else None,
-            pending_reconfirm=(
-                goal_state.pending_reconfirm.model_dump(mode="json")
-                if goal_state and goal_state.pending_reconfirm is not None
-                else None
-            ),
+            pending_reconfirm=pending_reconfirm,
             verification=(
                 goal_state.verification.model_dump(mode="json")
                 if goal_state is not None and goal_state.verification.rounds_completed > 0
+                else None
+            ),
+            observations=(
+                [dict(item) for item in goal_state.observations]
+                if goal_state is not None
                 else None
             ),
         )

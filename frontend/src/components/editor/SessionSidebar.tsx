@@ -1,21 +1,24 @@
 import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 
+import type { AgentMode } from '@/api/agent'
 import AgentConversation from '@/components/editor/AgentConversation'
 import MessageComposer from '@/components/editor/MessageComposer'
 import Button from '@/components/ui/Button'
 import { buttonClass } from '@/components/ui/buttonStyles'
 import { useSendMessage, useTurns } from '@/hooks/useAgent'
+import { useAgentMode } from '@/hooks/useAgentMode'
 import { errorMessage } from '@/hooks/useAuth'
 import { useSessions } from '@/hooks/useSessions'
 import { formatDateTime } from '@/lib/format'
+import { MODE_COPY } from '@/lib/goal'
 
 export default function SessionSidebar({ activeId }: { activeId: string }) {
   // 历史对话默认收起，尽量把纵向空间留给当前对话
   const [historyOpen, setHistoryOpen] = useState(false)
 
   return (
-    <aside className="border-line bg-paper flex w-72 shrink-0 flex-col border-r">
+    <aside className="border-line bg-paper flex w-80 shrink-0 flex-col border-r">
       <div className="border-line flex items-center gap-2 border-b p-3">
         <Link
           to="/create"
@@ -48,22 +51,65 @@ export default function SessionSidebar({ activeId }: { activeId: string }) {
 function Conversation({ sessionId }: { sessionId: string }) {
   const send = useSendMessage(sessionId)
   const { data: turns = [] } = useTurns(sessionId)
+  const [mode, setMode] = useAgentMode()
   const planActive = turns.some((turn) => turn.status === 'queued' || turn.status === 'running')
+  const copy = MODE_COPY[mode]
 
   return (
     <>
-      <AgentConversation sessionId={sessionId} />
+      <ModeSwitch mode={mode} disabled={planActive || send.isPending} onChange={setMode} />
+      <AgentConversation sessionId={sessionId} mode={mode} />
       <MessageComposer
         pending={send.isPending || planActive}
+        pendingLabel={
+          send.isPending ? copy.busy : planActive ? '当前任务进行中…' : undefined
+        }
         error={send.isError ? errorMessage(send.error) : null}
         placeholder={
-          planActive
-            ? '当前计划进行中，确认、取消或等它结束后再发'
-            : '说明要怎么改，例如：去背景再水平翻转。回车发送'
+          planActive ? '当前计划进行中，确认、取消或等它结束后再发' : copy.placeholder
         }
-        onSend={(text) => send.mutate(text)}
+        onSend={(text) => send.mutate({ text, mode })}
       />
     </>
+  )
+}
+
+function ModeSwitch({
+  mode,
+  disabled,
+  onChange,
+}: {
+  mode: AgentMode
+  disabled: boolean
+  onChange: (mode: AgentMode) => void
+}) {
+  return (
+    <div className="border-line shrink-0 border-b px-3 py-2">
+      <div
+        className="bg-soft rounded-chip flex p-0.5"
+        role="group"
+        aria-label="修图方式"
+      >
+        {(['multimodal', 'legacy'] as const).map((item) => {
+          const active = mode === item
+          return (
+            <button
+              key={item}
+              type="button"
+              disabled={disabled}
+              aria-pressed={active}
+              title={MODE_COPY[item].hint}
+              onClick={() => onChange(item)}
+              className={`flex-1 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                active ? 'bg-paper text-ink shadow-control' : 'text-muted hover:text-ink'
+              }`}
+            >
+              {MODE_COPY[item].label}
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

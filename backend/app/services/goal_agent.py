@@ -73,7 +73,7 @@ from app.models.asset import AssetKind
 from app.models.tool_run import RunStatus
 from app.queue import enqueue_delayed
 from app.services import assets, goal_verify, runs, selections, sessions, tools
-from app.tools import spec_of
+from app.tools import label_of, spec_of
 from app.tools.artifacts import parse_artifact_ref
 from app.tools.context import FailureKind, flatten_session
 
@@ -1240,6 +1240,9 @@ def _prepare_observation_checkpoint_in_tx(
         state.observations.append(
             {
                 "step_id": completed_step["id"],
+                "step_label": label_of(
+                    str(completed_step.get("tool") or ""), completed_step.get("params")
+                ),
                 "trigger": trigger,
                 "action": "skipped_vlm_budget",
                 "reason": vlm_decision.reason,
@@ -1659,6 +1662,9 @@ async def _execute_observation_phase2_and_3(
             state.observations.append(
                 {
                     "step_id": completed_step["id"],
+                    "step_label": label_of(
+                        str(completed_step.get("tool") or ""), completed_step.get("params")
+                    ),
                     "trigger": trigger,
                     "action": "skipped_no_image",
                     "reason": "当前步骤没有可读取的视觉产物，跳过视觉模型调用。",
@@ -1706,11 +1712,15 @@ async def _execute_observation_phase2_and_3(
         state.observations.append(
             {
                 "step_id": completed_step["id"],
+                "step_label": label_of(
+                    str(completed_step.get("tool") or ""), completed_step.get("params")
+                ),
                 "trigger": trigger,
                 "post_auth_replan": post_auth_replan,
                 "action": obs_result.action,
                 "visual_assessment": obs_result.visual_assessment,
                 "reason": obs_result.reason,
+                "user_message": obs_result.user_message,
                 "at": utcnow_iso(now),
             }
         )

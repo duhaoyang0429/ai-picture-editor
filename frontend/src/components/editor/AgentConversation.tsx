@@ -1,12 +1,14 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import type { PlanStep, StepStatus, Turn } from '@/api/agent'
+import type { AgentMode, PlanStep, StepStatus, Turn } from '@/api/agent'
 import { isTerminal } from '@/api/runs'
+import GoalTurn from '@/components/editor/GoalTurn'
 import Button from '@/components/ui/Button'
 import ProgressBar from '@/components/ui/ProgressBar'
 import { usePlanActions, useTurns } from '@/hooks/useAgent'
 import { useRun } from '@/hooks/useRun'
+import { isGoalTurn } from '@/lib/goal'
 
 const STEP_LABEL: Record<StepStatus, string> = {
   pending: '等待中',
@@ -18,7 +20,13 @@ const STEP_LABEL: Record<StepStatus, string> = {
   canceled: '已取消',
 }
 
-export default function AgentConversation({ sessionId }: { sessionId: string }) {
+export default function AgentConversation({
+  sessionId,
+  mode = 'multimodal',
+}: {
+  sessionId: string
+  mode?: AgentMode
+}) {
   const { data: turns = [], isPending } = useTurns(sessionId)
   const end = useRef<HTMLDivElement>(null)
   const latest = turns.at(-1)
@@ -34,7 +42,9 @@ export default function AgentConversation({ sessionId }: { sessionId: string }) 
   if (turns.length === 0) {
     return (
       <p className="text-faint min-h-0 flex-1 px-4 py-4 text-xs leading-relaxed">
-        用一句话说明要怎么改，例如「水平翻转」或「去背景再调亮一点」。多步计划会先列出再执行。
+        {mode === 'multimodal'
+          ? '描述最终想得到的效果，例如「做成 1:1 干净白底主图」。我会先给出方案，确认后自动修图并验收。'
+          : '用一句话说明要怎么改，例如「水平翻转」或「去背景再调亮一点」。多步计划会先列出再执行。'}
       </p>
     )
   }
@@ -50,6 +60,10 @@ export default function AgentConversation({ sessionId }: { sessionId: string }) 
 }
 
 function TurnBlock({ turn, sessionId }: { turn: Turn; sessionId: string }) {
+  if (isGoalTurn(turn)) {
+    return <GoalTurn turn={turn} sessionId={sessionId} />
+  }
+
   return (
     <div className="space-y-2">
       <p className="bg-brand-soft text-brand-strong ml-6 rounded-[12px] px-3 py-2 text-xs leading-relaxed">
