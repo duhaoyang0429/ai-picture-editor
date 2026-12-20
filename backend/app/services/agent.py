@@ -13,7 +13,7 @@ from app.agent.graph import spoken
 from app.layers import Layer, LayerDocument, LayerKind
 from app.models import AgentRun, EditSession, ToolRun
 from app.models.tool_run import RunStatus
-from app.services import assets, runs, selections, sessions, tools
+from app.services import assets, goal_agent, runs, selections, sessions, tools
 from app.tools import spec_of
 from app.tools.context import FailureKind
 
@@ -200,8 +200,32 @@ def _wants_mask(tool: str) -> bool:
     return "mask_asset_id" in spec_of(tool).params.model_fields
 
 
-async def confirm(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
+async def respond_multimodal(
+    session: AsyncSession, record: EditSession, goal: str, **kwargs
+) -> AgentRun:
+    """多模态目标驱动模式入口，直接委托至独立状态机服务，保持旧 respond 零改动。"""
+    return await goal_agent.respond_multimodal(session, record, goal, **kwargs)
+
+
+async def confirm(
+    session: AsyncSession,
+    record: EditSession,
+    turn_id: uuid.UUID,
+    *,
+    extra_tool_calls: int = 0,
+    extra_image_calls: int = 0,
+    extra_revisions: int = 0,
+) -> AgentRun:
     turn = await _get(session, record, turn_id)
+    if getattr(turn, "goal_state", None) is not None:
+        return await goal_agent.confirm_goal_turn(
+            session,
+            record,
+            turn,
+            extra_tool_calls=extra_tool_calls,
+            extra_image_calls=extra_image_calls,
+            extra_revisions=extra_revisions,
+        )
     steps = _copy(turn.plan)
     waiting = [step for step in steps if step["status"] == plan_mod.WAITING]
     if turn.status is not RunStatus.QUEUED and not waiting:
@@ -228,6 +252,8 @@ async def confirm(session: AsyncSession, record: EditSession, turn_id: uuid.UUID
 
 async def cancel(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
     turn = await _get(session, record, turn_id)
+    if getattr(turn, "goal_state", None) is not None:
+        return await goal_agent.cancel_goal_turn(session, record, turn)
     if turn.status.is_terminal:
         raise CannotCancel
     steps = plan_mod.cancel_remaining(_copy(turn.plan))
@@ -295,6 +321,19 @@ async def retry(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) 
     turn.plan = steps
     turn.status = RunStatus.RUNNING
     turn.error = None
+    if getattr(turn, "goal_state", None) is not None:
+        from app.agent.budget import start_execution_clock
+        from app.agent.goal_state import dump_goal_state, load_goal_state
+
+        state = load_goal_state(turn.goal_state)
+        assert state is not None
+        state.phase = "running"
+        start_execution_clock(state)
+        turn.goal_state = dump_goal_state(state)
+        flag_modified(turn, "goal_state")
+        _touch(turn)
+        await session.commit()
+        return await goal_agent.advance_goal_turn(session, turn)
     _touch(turn)
     await session.commit()
     return await _advance(session, turn)
@@ -308,6 +347,9 @@ async def continue_plan(
         return
     turn = await _turn_of_run(session, run)
     if turn is None or turn.status is not RunStatus.RUNNING:
+        return
+    if getattr(turn, "goal_state", None) is not None:
+        await goal_agent.continue_goal_plan(session, turn, run, failure_kind=failure_kind)
         return
 
     steps = _copy(turn.plan)

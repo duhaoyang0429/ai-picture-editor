@@ -1,14 +1,14 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Body, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionDep
 from app.deps import CurrentUser
 from app.models import Asset, EditSession, User
-from app.schemas.agent import MessageIn, TurnOut
+from app.schemas.agent import ConfirmIn, MessageIn, TurnOut
 from app.schemas.asset import AssetOut
 from app.schemas.export import ExportIn
 from app.schemas.run import RunOut
@@ -253,15 +253,32 @@ async def send_message(
     session_id: uuid.UUID, payload: MessageIn, user: CurrentUser, session: SessionDep
 ) -> TurnOut:
     record = await _load(session, user, session_id)
+    if payload.mode == "multimodal":
+        return TurnOut.of(await agent_service.respond_multimodal(session, record, payload.text))
     return TurnOut.of(await agent_service.respond(session, record, payload.text))
 
 
 @router.post("/{session_id}/messages/{turn_id}/confirm")
 async def confirm_plan(
-    session_id: uuid.UUID, turn_id: uuid.UUID, user: CurrentUser, session: SessionDep
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    payload: Annotated[ConfirmIn | None, Body()] = None,
 ) -> TurnOut:
     record = await _load(session, user, session_id)
     try:
+        if payload is not None:
+            return TurnOut.of(
+                await agent_service.confirm(
+                    session,
+                    record,
+                    turn_id,
+                    extra_tool_calls=payload.extra_tool_calls,
+                    extra_image_calls=payload.extra_image_calls,
+                    extra_revisions=payload.extra_revisions,
+                )
+            )
         return TurnOut.of(await agent_service.confirm(session, record, turn_id))
     except TurnNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "对话不存在") from exc

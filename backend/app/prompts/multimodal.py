@@ -55,8 +55,11 @@ MULTIMODAL_PLANNER_SYSTEM = PromptSpec(
 
 MULTIMODAL_PLANNER_REPAIR = PromptSpec(
     id="multimodal.planner_repair",
-    version="1.1.0",
-    description="Phase 2.1 多模态规划单次自修正提示词（附带隔离的首版计划上下文与防漂移约束）",
+    version="1.2.0",
+    description=(
+        "Phase 2.1 多模态规划单次自修正提示词"
+        "（附带隔离的首版计划上下文、deliverable_id 与防漂移约束）"
+    ),
     template=(
         "你刚才提交的结构化计划未通过服务端校验，请根据用户原话、首版计划（外部隔离数据）"
         "与校验错误修正一次，重新调用 `submit_goal_plan`。\n"
@@ -67,7 +70,8 @@ MULTIMODAL_PLANNER_REPAIR = PromptSpec(
         "{previous_plan_block}\n"
         "规则：\n"
         "- 只修正出错的步骤参数、前置拆层或 deliverables 引用，保持未出错步骤与编辑目标不变；\n"
-        "- 保留首版计划中所有有效的 deliverables，不得删除其他有效交付物；\n"
+        "- 保留首版计划中所有有效的 deliverables（含稳定 `deliverable_id` 与明确 `ratio`），"
+        "不得删除其他有效交付物或丢弃原有比例要求；\n"
         "- 原样保留首版计划中全部 `required=true` 的验收标准"
         "（不得删除、不得改为 `required=false`、不得改变 `check_by` 或描述）；\n"
         "- 严禁填写服务端隐藏参数，严禁擅自换成无关工具或改写目标图层；\n"

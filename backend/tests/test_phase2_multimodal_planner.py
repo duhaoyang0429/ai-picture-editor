@@ -138,8 +138,18 @@ async def test_multimodal_execute_normalizes_last_step_and_tracks_deliverables_a
     assert res.plan[1]["observe_reason"] is None
 
     assert res.deliverables == [
-        {"artifact_ref": "step:s1", "description": "1:1 夏日阳光方图", "ratio": "1:1"},
-        {"artifact_ref": "step:s2", "description": "9:16 竖屏壁纸", "ratio": "9:16"},
+        {
+            "deliverable_id": "d1",
+            "artifact_ref": "step:s1",
+            "description": "1:1 夏日阳光方图",
+            "ratio": "1:1",
+        },
+        {
+            "deliverable_id": "d2",
+            "artifact_ref": "step:s2",
+            "description": "9:16 竖屏壁纸",
+            "ratio": "9:16",
+        },
     ]
     assert len(res.acceptance) == 3
     assert res.acceptance[1] == {
@@ -250,7 +260,12 @@ async def test_canvas_deliverable_allowed_for_doc_tools_and_original_rejected():
     )
     assert res.action == "execute"
     assert res.deliverables == [
-        {"artifact_ref": "canvas", "description": "裁剪后的 4:5 画布", "ratio": "4:5"}
+        {
+            "deliverable_id": "d1",
+            "artifact_ref": "canvas",
+            "description": "裁剪后的 4:5 画布",
+            "ratio": "4:5",
+        }
     ]
     assert res.scope is not None
     assert res.scope.estimated_image_calls == 0
@@ -555,7 +570,12 @@ async def test_single_output_step_ref_and_zero_index_deduplicate_and_normalize()
     )
     assert ok.action == "execute"
     assert ok.deliverables == [
-        {"artifact_ref": "step:s1", "description": "换背景成品", "ratio": None}
+        {
+            "deliverable_id": "d1",
+            "artifact_ref": "step:s1",
+            "description": "换背景成品",
+            "ratio": None,
+        }
     ]
 
 
@@ -839,3 +859,151 @@ async def test_repair_isolates_first_plan_and_blocks_dropping_deliverables_or_ac
     )
     assert drop_acc_res.action == "failed"
     assert "必选验收标准" in (drop_acc_res.error or "")
+
+
+async def test_step_validation_failure_repair_still_protects_deliverables_and_explicit_ratios():
+    # 场景 1：第 2 步参数校验失败导致首次 plan.validate 抛错，自修正修好第 2 步却偷偷删掉 s1 交付物
+    calls_step_bad = 0
+
+    async def drop_after_bad_ratio_step(messages, tools, tool_choice):
+        nonlocal calls_step_bad
+        calls_step_bad += 1
+        if calls_step_bad == 1:
+            return _submit_response(
+                {
+                    "action": "execute",
+                    "visual_observation": "饮品图。",
+                    "summary": "先换背景再扩 9:16。",
+                    "steps": [
+                        {"tool": "replace_background", "params": {"prompt": "窗边阳光"}},
+                        {
+                            "tool": "expand_canvas",
+                            "params": {"ratio": "invalid_ratio", "artifact_ref": "step:s1"},
+                        },
+                    ],
+                    "deliverables": [
+                        {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                        {"artifact_ref": "step:s2", "description": "9:16 壁纸", "ratio": "9:16"},
+                    ],
+                    "acceptance": [],
+                }
+            )
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "修好第 2 步但删掉 s1 交付物。",
+                "steps": [
+                    {"tool": "replace_background", "params": {"prompt": "窗边阳光"}},
+                    {
+                        "tool": "expand_canvas",
+                        "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                    },
+                ],
+                "deliverables": [
+                    {"artifact_ref": "step:s2", "description": "9:16 壁纸", "ratio": "9:16"}
+                ],
+                "acceptance": [],
+            }
+        )
+
+    res_drop = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="方图和 9:16 两张", canvas_summary="画幅 1024×1024", image_bytes=_sample_png()
+        ),
+        model_client=drop_after_bad_ratio_step,
+    )
+    assert res_drop.action == "failed"
+    assert "交付物" in (res_drop.error or "")
+
+    # 场景 2：第 2 步参数校验失败后，自修正保留两项交付物但偷偷丢弃 d2 的 ratio="9:16"
+    calls_ratio_loss = 0
+
+    async def lose_ratio_after_step_fail(messages, tools, tool_choice):
+        nonlocal calls_ratio_loss
+        calls_ratio_loss += 1
+        if calls_ratio_loss == 1:
+            return _submit_response(
+                {
+                    "action": "execute",
+                    "visual_observation": "饮品图。",
+                    "summary": "先换背景再扩 9:16。",
+                    "steps": [
+                        {"tool": "replace_background", "params": {"prompt": "窗边阳光"}},
+                        {
+                            "tool": "expand_canvas",
+                            "params": {"ratio": "invalid_ratio", "artifact_ref": "step:s1"},
+                        },
+                    ],
+                    "deliverables": [
+                        {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                        {"artifact_ref": "step:s2", "description": "9:16 壁纸", "ratio": "9:16"},
+                    ],
+                    "acceptance": [],
+                }
+            )
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "修好第 2 步但丢掉 9:16 比例声明。",
+                "steps": [
+                    {"tool": "replace_background", "params": {"prompt": "窗边阳光"}},
+                    {
+                        "tool": "expand_canvas",
+                        "params": {"ratio": "4:5", "artifact_ref": "step:s1"},
+                    },
+                ],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                    {"artifact_ref": "step:s2", "description": "竖图", "ratio": "4:5"},
+                ],
+                "acceptance": [],
+            }
+        )
+
+    res_ratio = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="方图和 9:16 两张", canvas_summary="画幅 1024×1024", image_bytes=_sample_png()
+        ),
+        model_client=lose_ratio_after_step_fail,
+    )
+    assert res_ratio.action == "failed"
+    assert "比例" in (res_ratio.error or "")
+
+    # 场景 3：重复 deliverable_id 被拦截；显式不重复 deliverable_id 原样保留
+    async def dup_id_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "白底耳机。",
+                "summary": "出两种尺寸。",
+                "steps": [
+                    {"tool": "prepare_delivery_sizes", "params": {"ratios": ["1:1", "4:5"]}}
+                ],
+                "deliverables": [
+                    {
+                        "deliverable_id": "d1",
+                        "artifact_ref": "step:s1:0",
+                        "description": "方图",
+                        "ratio": "1:1",
+                    },
+                    {
+                        "deliverable_id": "d1",
+                        "artifact_ref": "step:s1:1",
+                        "description": "竖图",
+                        "ratio": "4:5",
+                    },
+                ],
+                "acceptance": [],
+            }
+        )
+
+    res_dup_id = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="出两种尺寸", canvas_summary="画幅 1080×1080", image_bytes=_sample_png()
+        ),
+        model_client=dup_id_client,
+    )
+    assert res_dup_id.action == "failed"
+    assert "重复编号 d1" in (res_dup_id.error or "")

@@ -28,5 +28,6 @@ class AgentRun(UUIDBase):
     goal: Mapped[str] = mapped_column(Text)
     reply: Mapped[str] = mapped_column(Text, default="")
     plan: Mapped[list] = mapped_column(JSONB, default=list)
+    goal_state: Mapped[dict | None] = mapped_column(JSONB, default=None, nullable=True)
     status: Mapped[RunStatus] = mapped_column(enum_column(RunStatus))
     error: Mapped[str | None] = mapped_column(Text, default=None)

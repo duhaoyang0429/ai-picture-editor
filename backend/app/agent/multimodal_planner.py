@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -90,6 +91,11 @@ class MultimodalPlanRequest:
 
 
 class DeliverableSpec(BaseModel):
+    deliverable_id: str | None = Field(
+        default=None,
+        pattern=r"^d\d+$",
+        description="可选稳定交付目标编号（如 d1、d2）；省略时由服务端按顺序分配",
+    )
     artifact_ref: str = Field(
         min_length=1,
         max_length=64,
@@ -275,6 +281,7 @@ def _submit_plan_tool_schema(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:
                             "items": {
                                 "type": "object",
                                 "properties": {
+                                    "deliverable_id": {"type": "string", "pattern": "^d\\d+$"},
                                     "artifact_ref": {"type": "string"},
                                     "description": {"type": "string"},
                                     "ratio": {"type": "string", "enum": ratio_values},
@@ -687,6 +694,8 @@ def _validate_deliverables(
     can_mutate_canvas = _plan_can_mutate_canvas(validated_steps, document)
     normalized: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
+    seen_ids: set[str] = set()
+    next_num = 1
 
     for item in deliverables_in:
         entry = _validate_single_deliverable(
@@ -704,37 +713,154 @@ def _validate_deliverables(
                     invalid_fields=("deliverables",),
                 )
             )
+        if item.deliverable_id is not None:
+            deliv_id = item.deliverable_id
+            if deliv_id in seen_ids:
+                raise plan_mod.PlanValidationError(
+                    plan_mod.PlanIssue(
+                        kind=plan_mod.IssueKind.INVALID_PARAMS,
+                        message=f"交付物清单存在重复编号 {deliv_id}。",
+                        invalid_fields=("deliverables",),
+                    )
+                )
+        else:
+            while f"d{next_num}" in seen_ids:
+                next_num += 1
+            deliv_id = f"d{next_num}"
+            next_num += 1
+        seen_ids.add(deliv_id)
         seen_refs.add(ref)
-        normalized.append(entry)
+        normalized.append({"deliverable_id": deliv_id, **entry})
 
     return normalized
 
 
-def _collect_valid_deliverables(
-    deliverables_in: Sequence[DeliverableSpec],
-    validated_steps: list[dict[str, Any]],
+def _build_partial_step_map(
+    raw_steps: Sequence[PlannedStepIn],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+    """即使首版某一步骤整体校验失败，仍逐项解析其余有效步骤以支撑防漂移保护。"""
+    partial_steps: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    failed_step_ids: set[str] = set()
+    for idx, step in enumerate(raw_steps, start=1):
+        step_id = f"s{idx}"
+        raw_params = dict(step.params or {})
+        try:
+            spec = spec_of(step.tool)
+            validated_params = tool_service.validate(spec.name, raw_params)
+            entry = {"id": step_id, "tool": spec.name, "params": validated_params}
+        except Exception:
+            failed_step_ids.add(step_id)
+            entry = {"id": step_id, "tool": step.tool, "params": raw_params}
+        partial_steps.append(entry)
+        by_id[step_id] = entry
+    return partial_steps, by_id, failed_step_ids
+
+
+def _collect_protected_deliverables(
+    raw_plan: RawGoalPlan,
     *,
+    original_issue: plan_mod.PlanIssue,
+    validated_baseline: list[dict[str, Any]] | None,
     document: LayerDocument | None = None,
 ) -> list[dict[str, Any]]:
-    """提取首版计划中已合法的交付物（去重），供自修正防漂移核查保护不被删除。"""
-    by_id = {step["id"]: step for step in validated_steps}
-    can_mutate_canvas = _plan_can_mutate_canvas(validated_steps, document)
-    valid: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in deliverables_in:
+    """提取首版计划中应受防漂移保护的交付目标（兼容步骤整体校验失败的场景）。
+
+    - 步骤整体校验通过时，保留全部通过 `_validate_single_deliverable` 的有效交付物；
+    - 某一步骤校验失败时，依然保护所有指向未出错步骤的有效交付物，以及指向出错步骤但本身
+      声明清晰（含明确比例）的交付目标，防止模型借修步骤之名删减交付物或丢失比例。
+    """
+    if validated_baseline is not None:
+        by_id = {step["id"]: step for step in validated_baseline}
+        partial_steps = validated_baseline
+        failed_step_ids: set[str] = set()
+    else:
+        partial_steps, by_id, failed_step_ids = _build_partial_step_map(raw_plan.steps)
+
+    issue_step_id = (
+        f"s{original_issue.step_index + 1}" if original_issue.step_index is not None else None
+    )
+    if issue_step_id is not None:
+        failed_step_ids.add(issue_step_id)
+
+    can_mutate_canvas = _plan_can_mutate_canvas(partial_steps, document)
+    protected: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
+    seen_ids: set[str] = set()
+    next_num = 1
+
+    for item in raw_plan.deliverables:
+        if item.deliverable_id is not None and item.deliverable_id not in seen_ids:
+            deliv_id = item.deliverable_id
+        else:
+            while f"d{next_num}" in seen_ids:
+                next_num += 1
+            deliv_id = f"d{next_num}"
+            next_num += 1
+
         try:
             entry = _validate_single_deliverable(
                 item,
                 by_id=by_id,
-                validated_steps=validated_steps,
+                validated_steps=partial_steps,
                 can_mutate_canvas=can_mutate_canvas,
             )
-        except plan_mod.PlanValidationError:
+            ref = entry["artifact_ref"]
+            if ref in seen_refs:
+                continue
+            seen_refs.add(ref)
+            seen_ids.add(deliv_id)
+            parsed = parse_artifact_ref(ref)
+            target_id = parsed.step_id if parsed.kind == "step" else None
+            protected.append(
+                {
+                    "deliverable_id": deliv_id,
+                    **entry,
+                    "strict_ref": target_id not in failed_step_ids,
+                    "ratio_locked": entry["ratio"] is not None,
+                }
+            )
             continue
-        if entry["artifact_ref"] not in seen:
-            seen.add(entry["artifact_ref"])
-            valid.append(entry)
-    return valid
+        except plan_mod.PlanValidationError:
+            pass
+
+        # 若整体校验失败发生在步骤上（而非 deliverables 本身），指向出错步骤的交付目标
+        # 仍携带用户的明确目标与比例，需保护不被借机删除或丢弃比例。
+        if "deliverables" in original_issue.invalid_fields:
+            continue
+        try:
+            parsed = parse_artifact_ref(item.artifact_ref)
+        except ValueError:
+            continue
+        if parsed.kind == "original":
+            continue
+        if parsed.kind == "step" and parsed.step_id is not None:
+            target_id = parsed.step_id
+            if target_id not in by_id and target_id.isdigit() and f"s{target_id}" in by_id:
+                target_id = f"s{target_id}"
+            if target_id not in by_id:
+                continue
+            canonical_ref = (
+                f"step:{target_id}:{parsed.index}"
+                if parsed.index is not None and parsed.index > 0
+                else f"step:{target_id}"
+            )
+            if canonical_ref in seen_refs:
+                continue
+            seen_refs.add(canonical_ref)
+            seen_ids.add(deliv_id)
+            protected.append(
+                {
+                    "deliverable_id": deliv_id,
+                    "artifact_ref": canonical_ref,
+                    "description": item.description.strip(),
+                    "ratio": item.ratio.value if item.ratio is not None else None,
+                    "strict_ref": target_id not in failed_step_ids,
+                    "ratio_locked": item.ratio is not None,
+                }
+            )
+
+    return protected
 
 
 def _attach_observation_metadata(
@@ -834,11 +960,17 @@ def _sanitize_plan_for_repair(raw_plan: RawGoalPlan) -> dict[str, Any]:
                 "observe_reason": step.observe_reason,
             }
         )
+    sanitized_deliverables: list[dict[str, Any]] = []
+    for idx, d in enumerate(raw_plan.deliverables, start=1):
+        dumped = d.model_dump(mode="json")
+        if not dumped.get("deliverable_id"):
+            dumped["deliverable_id"] = f"d{idx}"
+        sanitized_deliverables.append(dumped)
     return {
         "action": raw_plan.action,
         "summary": raw_plan.summary,
         "steps": sanitized_steps,
-        "deliverables": [d.model_dump(mode="json") for d in raw_plan.deliverables],
+        "deliverables": sanitized_deliverables,
         "acceptance": [a.model_dump(mode="json") for a in raw_plan.acceptance],
     }
 
@@ -867,22 +999,50 @@ def _check_repair_drift(
         if orig_sig != new_sig:
             return "修正交付物引用时擅自改动了已校验通过的步骤或参数，已停止执行。"
 
-    # 保护原计划中其他有效交付物不被悄悄删除
+    # 保护原计划中其他有效交付物不被悄悄删除，且已明确声明的 ratio 不被丢弃或篡改
     if original_valid_deliverables:
-        repaired_refs = {d["artifact_ref"] for d in repaired_deliverables}
+        repaired_by_ref = {d["artifact_ref"]: d for d in repaired_deliverables}
+        repaired_by_id = {d["deliverable_id"]: d for d in repaired_deliverables}
         if len(repaired_steps) == len(original_steps):
             missing_refs = [
                 d["artifact_ref"]
                 for d in original_valid_deliverables
-                if d["artifact_ref"] not in repaired_refs
+                if d.get("strict_ref", True) and d["artifact_ref"] not in repaired_by_ref
             ]
             if missing_refs:
                 return (
                     f"自修正删除了首版计划中原本有效的交付物（{'、'.join(missing_refs)}），"
                     "已停止执行。"
                 )
-        elif len(repaired_deliverables) < len(original_valid_deliverables):
+        if len(repaired_deliverables) < len(original_valid_deliverables):
             return "自修正减少了首版计划中原本有效的交付物数量，已停止执行。"
+
+        # 逐项核对同引用/同 ID 的锁定比例 + 整体明确比例多重集不得缩水
+        for orig in original_valid_deliverables:
+            if not orig.get("ratio_locked") or not orig.get("ratio"):
+                continue
+            matched = (
+                repaired_by_ref.get(orig["artifact_ref"])
+                if len(repaired_steps) == len(original_steps)
+                else None
+            ) or repaired_by_id.get(orig["deliverable_id"])
+            if matched is not None and matched.get("ratio") != orig["ratio"]:
+                return (
+                    f"自修正丢失或改动了交付物 {orig['deliverable_id']} "
+                    f"原定的目标比例 {orig['ratio']}，已停止执行。"
+                )
+
+        orig_ratios = Counter(
+            d["ratio"]
+            for d in original_valid_deliverables
+            if d.get("ratio_locked") and d.get("ratio")
+        )
+        repaired_ratios = Counter(d["ratio"] for d in repaired_deliverables if d.get("ratio"))
+        for ratio, count in orig_ratios.items():
+            if repaired_ratios[ratio] < count:
+                return (
+                    f"自修正丢失或改动了首版计划中明确声明的交付比例 {ratio}，已停止执行。"
+                )
 
     # 保护原计划中全部 required=true 的验收标准不被删除、降级或篡改
     if original_required_acceptance:
@@ -1046,21 +1206,22 @@ async def plan_multimodal(
 
     # 仅在首次遇到可修正校验问题时允许单次自修正，且修正后必须重新做完整校验与防漂移检查
     assert original_issue is not None
-    # 若原问题仅在 deliverables，锁定已通过 plan.validate 的规范步骤与有效交付物用于防漂移对比
+    # 无论错误发生在 deliverables 还是某一步骤上，均提取受保护的有效交付目标与比例
     baseline_steps = original_core_steps
-    original_valid_deliverables: list[dict[str, Any]] = []
     try:
         validated_baseline = plan_mod.validate(
             original_core_steps, document=request.document, goal=request.goal
         )
     except Exception:
         validated_baseline = None
-    if validated_baseline is not None:
-        if "deliverables" in original_issue.invalid_fields:
-            baseline_steps = validated_baseline
-        original_valid_deliverables = _collect_valid_deliverables(
-            raw_plan.deliverables, validated_baseline, document=request.document
-        )
+    if validated_baseline is not None and "deliverables" in original_issue.invalid_fields:
+        baseline_steps = validated_baseline
+    original_valid_deliverables = _collect_protected_deliverables(
+        raw_plan,
+        original_issue=original_issue,
+        validated_baseline=validated_baseline,
+        document=request.document,
+    )
     original_required_acceptance = [
         (item.check_by, item.description.strip()) for item in raw_plan.acceptance if item.required
     ]
