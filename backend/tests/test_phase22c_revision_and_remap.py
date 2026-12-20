@@ -467,11 +467,16 @@ async def test_single_image_auth_warning_revise_pauses_for_reconfirm_then_applie
     async def stop_after_apply(session, t, **kwargs):
         return t
 
+    pending = paused.pending_reconfirm
     monkeypatch.setattr(goal_agent, "advance_goal_turn", stop_after_apply)
     confirmed = await goal_agent.confirm_goal_turn(
         db,  # type: ignore[arg-type]
         record,  # type: ignore[arg-type]
         turn,  # type: ignore[arg-type]
+        extra_tool_calls=pending.proposed_extra_tool_calls,
+        extra_image_calls=pending.proposed_extra_image_calls,
+        extra_revisions=pending.proposed_extra_revisions,
+        confirm_token=pending.confirm_token,
     )
     assert confirmed.status is RunStatus.RUNNING
     after = load_goal_state(confirmed.goal_state)

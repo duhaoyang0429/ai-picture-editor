@@ -215,6 +215,7 @@ async def confirm(
     extra_tool_calls: int = 0,
     extra_image_calls: int = 0,
     extra_revisions: int = 0,
+    confirm_token: str | None = None,
 ) -> AgentRun:
     turn = await _get(session, record, turn_id)
     if getattr(turn, "goal_state", None) is not None:
@@ -225,6 +226,7 @@ async def confirm(
             extra_tool_calls=extra_tool_calls,
             extra_image_calls=extra_image_calls,
             extra_revisions=extra_revisions,
+            confirm_token=confirm_token,
         )
     steps = _copy(turn.plan)
     waiting = [step for step in steps if step["status"] == plan_mod.WAITING]
@@ -277,39 +279,60 @@ async def cancel(session: AsyncSession, record: EditSession, turn_id: uuid.UUID)
     return turn
 
 
-async def retry(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
-    turn = await _get(session, record, turn_id)
-    steps = _copy(turn.plan)
+async def _retry_candidate(
+    session: AsyncSession, record: EditSession, turn: AgentRun
+) -> tuple[list[dict], dict, ToolRun] | None:
+    """后端唯一重试资格判定：HTTP /retry 与 TurnOut.can_retry 共用，避免前后端规则漂移。"""
     if turn.status is not RunStatus.FAILED:
-        raise CannotRetry
+        return None
+    steps = _copy(turn.plan)
     failed = next(
         (s for s in steps if not s.get("superseded") and s["status"] == plan_mod.FAILED),
         None,
     )
     if not failed or not failed.get("run_id"):
-        raise CannotRetry
-    run = await session.get(ToolRun, uuid.UUID(failed["run_id"]), populate_existing=True)
+        return None
+    try:
+        run_uuid = uuid.UUID(str(failed["run_id"]))
+    except ValueError:
+        return None
+    run = await session.get(ToolRun, run_uuid, populate_existing=True)
+    if run is None:
+        return None
+    # 工具写入后异常回滚可能让同 session 的 record 过期，异步上下文必须先显式刷新
+    await session.refresh(record)
     if (
-        run is None
-        or run.session_id != record.id
+        run.session_id != record.id
         or run.user_id != turn.user_id
         or run.status is not RunStatus.FAILED
         or run.result
         or run.tool != failed["tool"]
         or run.params != failed["params"]
     ):
-        raise CannotRetry
+        return None
 
     # 明确的供应商异常允许用户重试。确定性缺层须看到原 ID 重新出现。
     # 无分类的旧失败记录不能证明写入未发生。
     kind = failed.get("failure_kind")
     if kind == FailureKind.TARGET_MISSING:
-        await session.refresh(record)
         doc = LayerDocument.model_validate(record.document)
         if not any(layer.id == run.params.get("layer_id") for layer in doc.layers):
-            raise CannotRetry
+            return None
     elif kind != FailureKind.INFRA:
+        return None
+    return steps, failed, run
+
+
+async def can_retry_turn(session: AsyncSession, record: EditSession, turn: AgentRun) -> bool:
+    return await _retry_candidate(session, record, turn) is not None
+
+
+async def retry(session: AsyncSession, record: EditSession, turn_id: uuid.UUID) -> AgentRun:
+    turn = await _get(session, record, turn_id)
+    candidate = await _retry_candidate(session, record, turn)
+    if candidate is None:
         raise CannotRetry
+    steps, failed, _run = candidate
 
     # 只恢复因本次失败而未执行的尾步，不复活用户主动取消的步骤。
     for step in steps:

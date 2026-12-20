@@ -305,7 +305,13 @@ async def list_messages(
     session_id: uuid.UUID, user: CurrentUser, session: SessionDep
 ) -> list[TurnOut]:
     record = await _load(session, user, session_id)
-    return [TurnOut.of(turn) for turn in await agent_service.turns_of(session, record)]
+    turns = await agent_service.turns_of(session, record)
+    return [await _turn_out(session, record, turn) for turn in turns]
+
+
+async def _turn_out(session: SessionDep, record, turn) -> TurnOut:
+    can_retry = await agent_service.can_retry_turn(session, record, turn)
+    return TurnOut.of(turn, can_retry=can_retry)
 
 
 @router.post("/{session_id}/messages", status_code=status.HTTP_201_CREATED)
@@ -314,8 +320,10 @@ async def send_message(
 ) -> TurnOut:
     record = await _load(session, user, session_id)
     if payload.mode == "multimodal":
-        return TurnOut.of(await agent_service.respond_multimodal(session, record, payload.text))
-    return TurnOut.of(await agent_service.respond(session, record, payload.text))
+        turn = await agent_service.respond_multimodal(session, record, payload.text)
+    else:
+        turn = await agent_service.respond(session, record, payload.text)
+    return await _turn_out(session, record, turn)
 
 
 @router.post("/{session_id}/messages/{turn_id}/confirm")
@@ -329,21 +337,24 @@ async def confirm_plan(
     record = await _load(session, user, session_id)
     try:
         if payload is not None:
-            return TurnOut.of(
-                await agent_service.confirm(
-                    session,
-                    record,
-                    turn_id,
-                    extra_tool_calls=payload.extra_tool_calls,
-                    extra_image_calls=payload.extra_image_calls,
-                    extra_revisions=payload.extra_revisions,
-                )
+            turn = await agent_service.confirm(
+                session,
+                record,
+                turn_id,
+                extra_tool_calls=payload.extra_tool_calls,
+                extra_image_calls=payload.extra_image_calls,
+                extra_revisions=payload.extra_revisions,
+                confirm_token=payload.confirm_token,
             )
-        return TurnOut.of(await agent_service.confirm(session, record, turn_id))
+        else:
+            turn = await agent_service.confirm(session, record, turn_id)
+        return await _turn_out(session, record, turn)
     except TurnNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "对话不存在") from exc
     except CannotConfirm as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, "当前没有待确认的步骤") from exc
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, str(exc) or "当前没有待确认的步骤"
+        ) from exc
 
 
 @router.post("/{session_id}/messages/{turn_id}/cancel")
@@ -352,7 +363,8 @@ async def cancel_plan(
 ) -> TurnOut:
     record = await _load(session, user, session_id)
     try:
-        return TurnOut.of(await agent_service.cancel(session, record, turn_id))
+        turn = await agent_service.cancel(session, record, turn_id)
+        return await _turn_out(session, record, turn)
     except TurnNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "对话不存在") from exc
     except CannotCancel as exc:
@@ -365,7 +377,8 @@ async def retry_plan(
 ) -> TurnOut:
     record = await _load(session, user, session_id)
     try:
-        return TurnOut.of(await agent_service.retry(session, record, turn_id))
+        turn = await agent_service.retry(session, record, turn_id)
+        return await _turn_out(session, record, turn)
     except TurnNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "对话不存在") from exc
     except CannotRetry as exc:

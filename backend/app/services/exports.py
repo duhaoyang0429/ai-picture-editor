@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import io
 import json
 import re
@@ -5,20 +7,22 @@ import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import storage
-from app.agent.goal_state import DeliverableState, GoalState, load_goal_state
 from app.models import AgentRun, Asset, EditSession
 from app.models.asset import AssetKind
 from app.ratios import ratio_of
 from app.schemas.export import EXPORT_KINDS, ExportItemOut, ExportManifestOut
 from app.services import sessions
 from app.services.images import EXTENSIONS, probe
-from app.tools.context import flatten_session
+
+if TYPE_CHECKING:
+    from app.agent.goal_state import DeliverableState, GoalState
 
 
 class UnknownExportAsset(Exception):
@@ -84,6 +88,9 @@ def _pick(wall: list[Asset], asset_ids: list[uuid.UUID]) -> list[Asset]:
 
 
 async def _pixels(session: AsyncSession, record: EditSession, asset: Asset | None) -> bytes:
+    # 惰性导入：app.tools 包会反向 import services.batch，而 batch 又依赖本模块。
+    from app.tools.context import flatten_session
+
     if asset is None or asset.id == record.current_asset_id:
         return await flatten_session(session, record)
     return await storage.get(asset.storage_key)
@@ -99,6 +106,8 @@ async def pack(
         for asset in chosen:
             entries.append((asset, await _pixels(session, record, asset)))
     else:
+        from app.tools.context import flatten_session
+
         entries.append((None, await flatten_session(session, record)))
 
     created_at = datetime.now(UTC)
@@ -139,6 +148,10 @@ async def pack(
 
 
 def _deliverables_state(turn: AgentRun) -> GoalState:
+    # 惰性导入：goal_state -> multimodal_planner -> reflection 会反向依赖 plan 的
+    # 工具注册表，与 batch -> exports 形成导入环，独立启动 worker 时会崩溃。
+    from app.agent.goal_state import load_goal_state
+
     state = load_goal_state(turn.goal_state)
     if state is None:
         raise DeliverablesNotReady("该轮次没有可下载的交付物")
@@ -213,8 +226,11 @@ async def pack_deliverables(
             continue
         try:
             asset, data = await _fixed_deliverable(session, record.user_id, deliv)
-        except DeliverablesNotReady:
-            continue
+        except DeliverablesNotReady as exc:
+            # 任一交付物缺失都必须整包失败，绝不能静默跳过并声称全部交付成功
+            raise DeliverablesNotReady(
+                f"交付物 {deliv.deliverable_id} 缺失或不完整，无法打包全部交付物：{exc}"
+            ) from exc
         entries.append((deliv, asset, data))
     if not entries:
         raise DeliverablesNotReady("当前轮次没有可下载的已验收交付物")

@@ -10,10 +10,12 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import secrets
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.agent.multimodal_planner import (
     _CLOUD_IMAGE_TOOLS,
@@ -45,6 +47,15 @@ ReconfirmKind = Literal[
     "observation_recovery_exhausted",
     "verification_recovery_exhausted",
 ]
+
+
+def new_confirm_token() -> str:
+    return secrets.token_urlsafe(18)
+
+
+def _fallback_confirm_token(*parts: Any) -> str:
+    raw = "|".join(str(part) for part in parts)
+    return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
 def utcnow_iso(now: datetime | None = None) -> str:
@@ -210,6 +221,27 @@ class PendingReconfirm(BaseModel):
     proposed_deliverables: list[dict[str, Any]] = Field(default_factory=list)
     ref_remap: dict[str, str] = Field(default_factory=dict)
     created_at: str
+    # 一次性确认标识：每次进入新的待确认状态都会轮换，旧确认请求无法批准新出现的核对卡
+    confirm_token: str | None = Field(default_factory=new_confirm_token)
+
+    @model_validator(mode="after")
+    def _fallback_token(self) -> PendingReconfirm:
+        if self.confirm_token is None:
+            # 兼容升级前已持久化、缺少标识的旧状态：按内容确定性地回退，避免每次加载漂移
+            self.confirm_token = _fallback_confirm_token(
+                "reconfirm",
+                self.kind,
+                self.reconfirm_mode,
+                self.reason,
+                self.created_at,
+                self.step_id,
+                self.verification_round,
+                self.canvas_key_at_pause,
+                self.proposed_extra_tool_calls,
+                self.proposed_extra_image_calls,
+                self.proposed_extra_revisions,
+            )
+        return self
 
 
 class SelectionSnapshot(BaseModel):
@@ -225,6 +257,8 @@ class GoalState(BaseModel):
     phase: GoalPhase = "awaiting_confirm"
     plan_version: int = Field(default=1, ge=1)
     state_version: int = Field(default=1, ge=1)
+    # 首次确认的一次性标识；离开 awaiting_confirm 后清除
+    confirm_token: str | None = Field(default_factory=new_confirm_token)
     visual_observation: str = ""
     deliverables: list[DeliverableState] = Field(default_factory=list)
     acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
@@ -242,6 +276,19 @@ class GoalState(BaseModel):
     goal_achieved: bool | None = None
     enable_final_verification: bool = True
     last_progress_at: str | None = None
+
+    @model_validator(mode="after")
+    def _fallback_token(self) -> GoalState:
+        if self.confirm_token is None and self.phase == "awaiting_confirm":
+            self.confirm_token = _fallback_confirm_token(
+                "first_confirm",
+                self.plan_version,
+                self.visual_observation,
+                self.authorization.canvas_key,
+                self.authorization.canvas_revision,
+                self.last_progress_at,
+            )
+        return self
 
 
 def initial_goal_state(

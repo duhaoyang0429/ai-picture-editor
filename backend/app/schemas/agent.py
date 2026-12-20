@@ -30,6 +30,8 @@ class ConfirmIn(BaseModel):
     extra_tool_calls: int = Field(default=0, ge=0, le=8)
     extra_image_calls: int = Field(default=0, ge=0, le=6)
     extra_revisions: int = Field(default=0, ge=0, le=2)
+    # 服务端一次性确认标识：旧请求/过期请求无法批准新出现的核对卡
+    confirm_token: str | None = Field(default=None, max_length=128)
 
 
 class PlanStepOut(BaseModel):
@@ -94,9 +96,11 @@ class TurnOut(BaseModel):
     pending_reconfirm: dict[str, Any] | None = None
     verification: dict[str, Any] | None = None
     observations: list[dict[str, Any]] | None = None
+    confirm_token: str | None = None
+    can_retry: bool = False
 
     @classmethod
-    def of(cls, turn: AgentRun) -> "TurnOut":
+    def of(cls, turn: AgentRun, *, can_retry: bool = False) -> "TurnOut":
         active_steps = [step for step in turn.plan if not step.get("superseded")]
         raw_diff = next(
             (step.get("recovery_diff") for step in active_steps if step.get("recovery_diff")),
@@ -104,6 +108,15 @@ class TurnOut(BaseModel):
         )
         goal_state = load_goal_state(getattr(turn, "goal_state", None))
         pending_reconfirm: dict[str, Any] | None = None
+        confirm_token: str | None = None
+        if goal_state is not None:
+            if goal_state.phase == "awaiting_confirm":
+                confirm_token = goal_state.confirm_token
+            elif (
+                goal_state.phase == "awaiting_reconfirm"
+                and goal_state.pending_reconfirm is not None
+            ):
+                confirm_token = goal_state.pending_reconfirm.confirm_token
         if goal_state is not None and goal_state.pending_reconfirm is not None:
             pending_reconfirm = goal_state.pending_reconfirm.model_dump(mode="json")
             pending_reconfirm["proposed_step_labels"] = [
@@ -147,4 +160,6 @@ class TurnOut(BaseModel):
                 if goal_state is not None
                 else None
             ),
+            confirm_token=confirm_token,
+            can_retry=can_retry,
         )

@@ -529,7 +529,7 @@ async def test_replay_real_case2_reconfirm_empty_steps_triggers_replan_after_aut
     assert paused.pending_reconfirm.proposed_extra_image_calls == 1
     assert paused.pending_reconfirm.proposed_extra_revisions == 1
 
-    # 2) 用户点击确认（甚至不传自定义 JSON）-> 绝不直接 completed，而是补规划生成 r2_1 并进入执行！
+    # 2) 用户点击二次确认卡（必须携带卡片标识并明确同意列出的追加额度）-> 补规划生成 r2_1 并进入执行
     dispatched_turns: list[Any] = []
 
     async def spy_advance(session, t, **kwargs):
@@ -537,10 +537,15 @@ async def test_replay_real_case2_reconfirm_empty_steps_triggers_replan_after_aut
         return t
 
     monkeypatch.setattr(goal_agent, "advance_goal_turn", spy_advance)
+    pending = paused.pending_reconfirm
     resumed = await goal_agent.confirm_goal_turn(
         db,  # type: ignore[arg-type]
         record,  # type: ignore[arg-type]
         turn,  # type: ignore[arg-type]
+        extra_tool_calls=pending.proposed_extra_tool_calls,
+        extra_image_calls=pending.proposed_extra_image_calls,
+        extra_revisions=pending.proposed_extra_revisions,
+        confirm_token=pending.confirm_token,
         observer_client=replay_observer,
     )
     assert obs_calls == 2

@@ -320,8 +320,19 @@ async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(
     assert paused["pending_reconfirm"]["from_verification"] is True
     assert paused["pending_reconfirm"]["proposed_steps"][0]["id"] == "r2_1"
 
-    # 用户确认修复 -> 执行 r2_1 -> 自动进入第 2 轮复验（带修复前初稿对照）-> pass
-    resumed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    # 用户确认修复（带一次性标识并明确同意卡片额度）-> 执行 r2_1 -> 自动进入第 2 轮复验 -> pass
+    pending = paused["pending_reconfirm"]
+    resumed = (
+        await signed_in.post(
+            f"{url}/messages/{turn['id']}/confirm",
+            json={
+                "confirm_token": paused["confirm_token"],
+                "extra_tool_calls": pending["proposed_extra_tool_calls"],
+                "extra_image_calls": pending["proposed_extra_image_calls"],
+                "extra_revisions": pending["proposed_extra_revisions"],
+            },
+        )
+    ).json()
     finished = await _drive_until_pause_or_done(sid, signed_in)
     assert resumed["plan_version"] == 2
     assert finished["status"] == "succeeded"

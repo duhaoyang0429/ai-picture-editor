@@ -500,6 +500,7 @@ async def confirm_goal_turn(
     extra_tool_calls: int = 0,
     extra_image_calls: int = 0,
     extra_revisions: int = 0,
+    confirm_token: str | None = None,
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
     verifier_client: MultimodalChatCallable | None = None,
@@ -515,6 +516,17 @@ async def confirm_goal_turn(
         "awaiting_reconfirm",
     }:
         raise CannotConfirm
+
+    # 0) 一次性确认标识：进入新的核对卡必然轮换，旧确认请求不得越过画布变化或二次确认
+    if state.phase == "awaiting_reconfirm":
+        expected_token = (
+            state.pending_reconfirm.confirm_token if state.pending_reconfirm is not None else None
+        )
+        if not confirm_token or not expected_token or confirm_token != expected_token:
+            raise CannotConfirm("确认请求已过期，请刷新页面核对最新方案后再确认")
+    elif confirm_token is not None:
+        if state.confirm_token is None or confirm_token != state.confirm_token:
+            raise CannotConfirm("确认请求已过期，请刷新页面核对最新方案后再确认")
 
     steps = _copy_steps(turn.plan)
     await session.refresh(record)
@@ -562,9 +574,16 @@ async def confirm_goal_turn(
     verify_replan_round: int | None = None
 
     if state.phase == "awaiting_reconfirm" and pending is not None:
-        req_tools = max(extra_tool_calls, pending.proposed_extra_tool_calls)
-        req_images = max(extra_image_calls, pending.proposed_extra_image_calls)
-        req_revs = max(extra_revisions, pending.proposed_extra_revisions)
+        proposed = (
+            pending.proposed_extra_tool_calls,
+            pending.proposed_extra_image_calls,
+            pending.proposed_extra_revisions,
+        )
+        requested = (extra_tool_calls, extra_image_calls, extra_revisions)
+        # 必须显式同意卡片上列出的追加额度，空请求/旧请求不得自动放大生图或工具授权
+        if requested != proposed:
+            raise CannotConfirm("追加额度与当前待确认方案不一致，请刷新页面核对后再确认")
+        req_tools, req_images, req_revs = requested
         if req_tools > 0 or req_images > 0 or req_revs > 0:
             grant_extra_budget(
                 state,
@@ -626,6 +645,7 @@ async def confirm_goal_turn(
         )
 
     # 3) 刷新授权画布快照与执行状态，启动执行时钟（此前等待确认时间不计入超时）
+    state.confirm_token = None
     state.authorization.confirmed = True
     state.authorization.confirmed_at = utcnow_iso(now)
     state.authorization.confirmed_plan_version = state.plan_version
@@ -840,6 +860,7 @@ async def cancel_goal_turn(
     state.checkpoint = None
     state.pending_post_auth_replan = None
     state.pending_reconfirm = None
+    state.confirm_token = None
     state.phase = "canceled"
     state.goal_achieved = False
 

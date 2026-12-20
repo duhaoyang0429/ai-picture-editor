@@ -184,8 +184,18 @@ async def test_phase22a_single_step_confirm_and_canvas_drift_fullstack(signed_in
     assert reconf["goal_phase"] == "awaiting_reconfirm"
     assert reconf["pending_reconfirm"]["kind"] == "canvas_changed"
 
-    # 二次 confirm 确认新画布并执行完成
-    confirmed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    # 二次 confirm（携带核对卡一次性标识并明确同意卡片额度）确认新画布并执行完成
+    confirmed = (
+        await signed_in.post(
+            f"{url}/messages/{turn['id']}/confirm",
+            json={
+                "confirm_token": reconf["confirm_token"],
+                "extra_tool_calls": reconf["pending_reconfirm"]["proposed_extra_tool_calls"],
+                "extra_image_calls": reconf["pending_reconfirm"]["proposed_extra_image_calls"],
+                "extra_revisions": reconf["pending_reconfirm"]["proposed_extra_revisions"],
+            },
+        )
+    ).json()
     assert confirmed["status"] == "running"
     finished = await _run_queued_steps(sid, signed_in)
     assert finished["status"] == "succeeded"
@@ -607,8 +617,20 @@ async def test_phase22_fullstack_canvas_corrupted_case2_reconfirm_replan_uses_pr
     assert paused["goal_phase"] == "awaiting_reconfirm"
     assert paused["pending_reconfirm"]["reconfirm_mode"] == "replan_after_auth"
 
-    # 2) 用户直接点击 HTTP /confirm -> 自动补规划 r2_1(pre_step:s1) 并派发执行！
-    resumed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    # 2) 用户点击二次确认卡（带一次性标识并明确同意追加额度）
+    #    -> 自动补规划 r2_1(pre_step:s1) 并派发执行！
+    pending = paused["pending_reconfirm"]
+    resumed = (
+        await signed_in.post(
+            f"{url}/messages/{turn['id']}/confirm",
+            json={
+                "confirm_token": paused["confirm_token"],
+                "extra_tool_calls": pending["proposed_extra_tool_calls"],
+                "extra_image_calls": pending["proposed_extra_image_calls"],
+                "extra_revisions": pending["proposed_extra_revisions"],
+            },
+        )
+    ).json()
     assert resumed["status"] == "running"
     assert resumed["plan_version"] == 2
     assert [s["id"] for s in resumed["steps"]] == ["s1", "r2_1"]
