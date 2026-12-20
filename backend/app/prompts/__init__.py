@@ -17,6 +17,11 @@ from app.prompts.image import (
     IMAGE_UPSCALE,
     MARKETING_PROMPTS,
 )
+from app.prompts.multimodal import (
+    MULTIMODAL_PLANNER_REPAIR,
+    MULTIMODAL_PLANNER_SYSTEM,
+    MULTIMODAL_PROMPTS,
+)
 from app.prompts.planner import (
     PLANNER_FEW_SHOTS,
     PLANNER_PROMPTS,
@@ -28,7 +33,7 @@ from app.prompts.planner import (
     render_few_shots,
 )
 
-PROMPTS: tuple[PromptSpec, ...] = (*PLANNER_PROMPTS, *IMAGE_PROMPTS)
+PROMPTS: tuple[PromptSpec, ...] = (*PLANNER_PROMPTS, *IMAGE_PROMPTS, *MULTIMODAL_PROMPTS)
 
 _BY_ID: dict[str, PromptSpec] = {spec.id: spec for spec in PROMPTS}
 
@@ -66,6 +71,9 @@ __all__ = [
     "IMAGE_REPLACE_REGION_WHOLE_OPAQUE",
     "IMAGE_UPSCALE",
     "MARKETING_PROMPTS",
+    "MULTIMODAL_PLANNER_REPAIR",
+    "MULTIMODAL_PLANNER_SYSTEM",
+    "MULTIMODAL_PROMPTS",
     "PLANNER_FEW_SHOTS",
     "PLANNER_PROMPTS",
     "PLANNER_REPAIR",
