@@ -114,6 +114,20 @@ def test_letterbox_four_alpha_scenarios():
     assert keep_alpha.getpixel((10, 10))[3] == 0
     assert keep_alpha.getpixel((540, 675))[3] == 255
 
+    # (5) 半透明抗锯齿边缘（alpha=128/180）：白底合成必须经 alpha_composite 得到严格 alpha=255
+    semi = Image.new("RGBA", (1080, 1080), (255, 255, 255, 255))
+    semi.putpixel((200, 200), (25, 40, 80, 128))
+    semi.putpixel((201, 200), (25, 40, 80, 180))
+    buf_semi = io.BytesIO()
+    semi.save(buf_semi, format="PNG")
+    semi_bytes = buf_semi.getvalue()
+
+    for tw, th in ((1080, 1080), (1080, 1350)):
+        flat = Image.open(
+            io.BytesIO(prepare_delivery_frame(semi_bytes, tw, th, preserve_near_opaque=True))
+        ).convert("RGBA")
+        assert flat.getchannel("A").getextrema() == (255, 255)
+
     # prepare_delivery_frame：透明抠图即使 preserve_near_opaque=True 也强制铺白底
     cutout_deliv = Image.open(
         io.BytesIO(prepare_delivery_frame(cutout_sq, 1080, 1080, preserve_near_opaque=True))
@@ -554,6 +568,56 @@ async def test_receipt_persists_consistently_and_survives_recovery(monkeypatch):
     verified, recovered = await tool_service.verified_result(db, run)
     assert verified is True
     assert recovered["receipt"] == receipt
+
+
+async def test_receipt_canvas_reflects_newly_adopted_asset_dimensions(monkeypatch):
+    """expand_canvas/upscale 返回 adopt_asset_id 且 document=None 时，receipt.canvas 反映新画幅。"""
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
+    old_id, new_id = uuid.uuid4(), uuid.uuid4()
+    new_png = _make_png((1080, 1920), (235, 230, 225, 255))
+    new_meta = image_service.probe(new_png)
+    new_asset = Asset(
+        id=new_id,
+        user_id=user_id,
+        kind=AssetKind.GENERATED,
+        source=AssetSource.TOOL,
+        storage_key=f"users/{user_id}/{new_id}.png",
+        image_format="PNG",
+        width=1080,
+        height=1920,
+        size_bytes=len(new_png),
+        has_alpha=True,
+    )
+    asset_service.cache_metrics(new_id, new_meta.metrics)
+
+    # record.document 此时仍是 apply_edit 之前的旧 1080x1080 画布
+    record = SimpleNamespace(
+        id=session_id,
+        user_id=user_id,
+        current_asset_id=old_id,
+        document=_base_doc(old_id, 1080, 1080),
+    )
+    run = ToolRun(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        session_id=session_id,
+        tool="expand_canvas",
+        params={"ratio": "9:16", "prompt": "延展"},
+        status=RunStatus.RUNNING,
+    )
+
+    db = MagicMock(spec=AsyncSession)
+    db.commit = AsyncMock()
+    monkeypatch.setattr(session_service, "load_fresh", AsyncMock(return_value=record))
+    monkeypatch.setattr(session_service, "apply_edit", AsyncMock(return_value=record))
+    monkeypatch.setattr(asset_service, "get_for_user", AsyncMock(return_value=new_asset))
+
+    result = {"asset_ids": [str(new_id)], "adopt_asset_id": str(new_id)}
+    await tool_service._record(db, run, result)
+
+    canvas_info = run.result["receipt"]["canvas"]
+    assert canvas_info == {"width": 1080, "height": 1920, "layer_count": 1}
+    assert run.result["receipt"]["canvas_mutated"] is True
 
 
 async def test_failed_tool_run_keeps_empty_result_for_retry_and_replan(monkeypatch):

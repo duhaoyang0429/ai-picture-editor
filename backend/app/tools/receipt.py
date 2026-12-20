@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app import storage
-from app.layers import LayerDocument
+from app.layers import LayerDocument, document_of
 from app.models import Asset, EditSession, ToolRun
 from app.services import assets as asset_service
 from app.services.images import ImageMetrics, match_ratio, probe
@@ -141,7 +141,13 @@ async def build_success_receipt(
         )
 
     effective_doc = document
-    if effective_doc is None and record is not None and getattr(record, "document", None):
+    if (
+        effective_doc is None
+        and current is not None
+        and (record is None or current.id != record.current_asset_id)
+    ):
+        effective_doc = document_of(current)
+    elif effective_doc is None and record is not None and getattr(record, "document", None):
         try:
             effective_doc = LayerDocument.model_validate(record.document)
         except Exception:

@@ -200,7 +200,8 @@ def letterbox(
 ) -> bytes:
     """完整放入目标画幅，不裁切，空白居中留白。
 
-    - preserve_alpha=False（默认）：透明区域（含同尺寸透明抠图）会合成到 fill 背景色上；
+    - preserve_alpha=False（默认）：使用标准 Porter-Duff alpha_composite 合成到 fill 上，
+      消除透明与半透明边缘残影（含同尺寸透明/半透明图）；
     - preserve_alpha=True：保留原图内部 alpha 像素，不与 fill 二次混合
       （适合近不透明营销图或显式保留透明的场景）。
     """
@@ -210,7 +211,7 @@ def letterbox(
         if preserve_alpha or min_alpha == 255:
             return _png(source)
         canvas = Image.new("RGBA", (width, height), fill)
-        canvas.paste(source, (0, 0), source)
+        canvas.alpha_composite(source, (0, 0))
         return _png(canvas)
     scale = min(width / source.width, height / source.height)
     size = (
@@ -221,7 +222,10 @@ def letterbox(
     canvas = Image.new("RGBA", (width, height), fill)
     # 沿用已生成的近不透明营销图时只填边框，避免把图内的半透明边缘像素再次与白底混合。
     offset = ((width - size[0]) // 2, (height - size[1]) // 2)
-    canvas.paste(placed, offset, None if preserve_alpha else placed)
+    if preserve_alpha:
+        canvas.paste(placed, offset)
+    else:
+        canvas.alpha_composite(placed, offset)
     return _png(canvas)
 
 
@@ -232,9 +236,11 @@ def prepare_delivery_frame(
     *,
     preserve_near_opaque: bool = False,
 ) -> bytes:
-    """投放尺寸统一适配入口：透明抠图强制铺纯白底，近不透明营销图保留原边缘像素。"""
-    is_cutout = transparent_pixel_ratio(data, alpha_threshold=128) >= 0.005
-    preserve_alpha = preserve_near_opaque and not is_cutout
+    """投放尺寸统一适配入口：含透明或半透明像素时强制白底合成，仅近不透明图保留原边缘像素。"""
+    with Image.open(io.BytesIO(data)) as raw:
+        has_alpha = "A" in raw.getbands() or "transparency" in raw.info
+        min_alpha = raw.convert("RGBA").getchannel("A").getextrema()[0] if has_alpha else 255
+    preserve_alpha = preserve_near_opaque and min_alpha >= 240
     return letterbox(data, width, height, preserve_alpha=preserve_alpha)
 
 
