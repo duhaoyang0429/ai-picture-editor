@@ -81,10 +81,10 @@ MULTIMODAL_PLANNER_REPAIR = PromptSpec(
 
 MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
     id="multimodal.observer",
-    version="1.1.0",
+    version="1.2.0",
     description=(
         "Phase 2.2 中途视觉观察与决策提示词"
-        "（continue / revise / reconfirm / stop 与批次编号说明）"
+        "（continue / revise / reconfirm / stop、批次编号与干净回退源 pre_step 约束）"
     ),
     template=(
         "你是多模态图像编辑 Agent 的中途视觉观察模块。\n"
@@ -98,12 +98,19 @@ MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
         "   - 新批次步骤编号前缀由 `<next_batch_prefix>` 给出"
         "（如 `r2_`，依次为 `r2_1`、`r2_2`...）；\n"
         "   - 已成功步骤会保留，你可以通过 `step:<已完成步骤id>[:idx]` 引用历史有效产物；\n"
+        "   - **关键回退规则**：若上一步产生瑕疵且回执显示 `canvas_mutated=true`，"
+        "说明当前画布已被损坏结果覆盖，修复步骤严禁继续基于 `canvas` 或 `layer_id` 叠加修改，"
+        "必须通过 `artifact_ref: \"pre_step:<损坏步骤id>\"`（或首步的 `\"original\"`）"
+        "基于该步骤执行前的干净快照重新编辑（同时省略 `layer_id`）；\n"
         "   - 若某项交付物的来源步骤发生变化，必须在 `deliverable_updates` 中使用原有 "
         "`deliverable_id` 更新其 `artifact_ref`（如 `step:r2_1`），并在 `ref_remap` 中给出映射；\n"
         "   - 不得删除用户原有交付目标、不得丢弃原有明确比例、不得削弱 `required=true` 验收标准；\n"
         "   - 严禁填写任何服务端隐藏参数。\n"
         "3. `reconfirm`：修复需要超出当前用户授权预算、或需要用户决定方向/确认大幅改动。\n"
         "   - 在 `user_message` 中说明发现了什么问题及建议方案，可选附带 `revised_steps`。\n"
+        "   - 若收到 `<authorization_update>` 提示用户已同意追加授权，"
+        "请直接输出 `action=\"revise\"` "
+        "并给出完整可执行的 `revised_steps`、`deliverable_updates` 与 `ref_remap`。\n"
         "4. `stop`：问题无法安全自动修复或已背离用户约束，需停止执行并诚实告知用户。\n"
         "   - 在 `user_message` 中诚实说明现状与未达标之处。\n\n"
         "安全边界：\n"

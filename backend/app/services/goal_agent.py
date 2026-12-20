@@ -6,9 +6,10 @@
   - 2.2A：首次方案确认（含单步付费任务）、画布变更/超范围暂停核对、双层预算原子预占、
     终验额度预留与等待确认不计执行超时；
   - 2.2B：三阶段无锁中途视觉观察（continue/revise/reconfirm/stop）、失败类型分流（不盲调 VLM）、
-    数据库检查点 token + state_version/plan_version CAS 校验、租约过期恢复触发、重复回调/并发取消/
-    迟到响应防护与选区继承兼容性核验；
-  - 2.2C（后续挂载）：多批次动态步骤调整与产物引用重映射。
+    工具完成与观察检查点原子同事务落库（消除崩溃窗口）、数据库 checkpoint_token + plan_version +
+    state_version CAS 校验、Redis 租约过期自动恢复、重复回调/并发取消/迟到响应防护与选区核验；
+  - 2.2C：多批次动态步骤调整（r{v}_k）、显式跨批次 depends_on、稳定 deliverable_id 重映射、
+    授权后补规划（replan_after_auth）与画布污染步的干净回退源（pre_step:<id>）校验。
 """
 
 from __future__ import annotations
@@ -65,10 +66,11 @@ from app.agent.multimodal_planner import (
     MultimodalPlanRequest,
     plan_multimodal,
 )
-from app.layers import LayerDocument
+from app.layers import LayerDocument, LayerKind
 from app.models import AgentRun, EditSession, ToolRun
 from app.models.asset import AssetKind
 from app.models.tool_run import RunStatus
+from app.queue import enqueue_delayed
 from app.services import assets, runs, selections, sessions, tools
 from app.tools import spec_of
 from app.tools.artifacts import parse_artifact_ref
@@ -78,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_OBS_LEASE_TTL_SECONDS = 120
 _MAX_OBS_RECOVERY_ATTEMPTS = 2
+_DEFAULT_RUNNING_STALE_GRACE_SECONDS = 30
 _RELEASE_LEASE_LUA = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then "
     "return redis.call('del', KEYS[1]) else return 0 end"
@@ -121,6 +124,21 @@ async def _release_obs_lease(turn_id: uuid.UUID, token: str) -> None:
         pass
 
 
+async def _schedule_delayed_recovery(
+    turn_id: uuid.UUID, *, checkpoint_token: str, delay_seconds: int
+) -> None:
+    """进入 observing 后异步投递租约过期恢复检查；队列不可用时由定时扫描兜底。"""
+    try:
+        await enqueue_delayed(
+            "recover_goal_turn",
+            turn_id,
+            job_id=f"recover:{turn_id}:{checkpoint_token[:12]}",
+            defer_by=max(5, delay_seconds),
+        )
+    except Exception:
+        logger.debug("跳过延时恢复投递 turn_id=%s（将由定时扫描兜底）", turn_id)
+
+
 def _canvas_key(document: LayerDocument) -> str:
     return hashlib.sha256(document.model_dump_json().encode()).hexdigest()
 
@@ -130,8 +148,14 @@ def _copy_steps(steps: list) -> list[dict]:
 
 
 def _save_turn(
-    turn: AgentRun, steps: list[dict], state: GoalState, *, bump_version: bool = True
+    turn: AgentRun,
+    steps: list[dict],
+    state: GoalState,
+    *,
+    bump_version: bool = True,
+    now: datetime | None = None,
 ) -> None:
+    state.last_progress_at = utcnow_iso(now)
     turn.plan = steps
     turn.goal_state = dump_goal_state(state, bump_version=bump_version)
     flag_modified(turn, "plan")
@@ -157,6 +181,35 @@ def _apply_mask(steps: list[dict], mask_asset_id: str) -> list[dict]:
         if _wants_mask(step["tool"]) and not params.get("mask_asset_id"):
             step["params"] = {**params, "mask_asset_id": mask_asset_id}
     return steps
+
+
+def _capture_pre_step_snapshot(
+    step: dict[str, Any], record: EditSession, document: LayerDocument
+) -> None:
+    """在派发工具前记录服务端可信的画布与图层资产快照，支撑 pre_step:<step_id> 干净回退。"""
+    layer_assets = {
+        layer.id: str(layer.asset_id)
+        for layer in document.layers
+        if layer.kind is LayerKind.IMAGE and layer.asset_id is not None
+    }
+    target_layer_id = (step.get("params") or {}).get("layer_id")
+    if target_layer_id and str(target_layer_id) in layer_assets:
+        resolved_target = str(target_layer_id)
+    else:
+        top_img = next(
+            (
+                layer.id
+                for layer in reversed(document.layers)
+                if layer.kind is LayerKind.IMAGE and layer.visible and layer.asset_id is not None
+            ),
+            None,
+        )
+        resolved_target = top_img
+    step["pre_canvas_asset_id"] = (
+        str(record.current_asset_id) if record.current_asset_id else None
+    )
+    step["pre_layer_asset_ids"] = layer_assets
+    step["pre_target_layer_id"] = resolved_target
 
 
 def _sync_deliverables_for_step(
@@ -202,27 +255,61 @@ def _should_trigger_observation(
     return None
 
 
+def _default_replan_budget_ask(state: GoalState) -> tuple[int, int, int]:
+    """当观察器返回空步骤 reconfirm 请求追加授权时，按当前余量推算默认申请的 1 轮修复额度。"""
+    b = state.budget
+    avail_tools = b.user_approved_tool_calls - (b.spent_tool_calls + b.reserved_tool_calls)
+    avail_images = b.user_approved_image_calls - (b.spent_image_calls + b.reserved_image_calls)
+    avail_revs = b.user_approved_revisions - b.used_revisions
+
+    req_tools = (
+        min(1, max(0, b.system_hard_tool_calls - b.user_approved_tool_calls))
+        if avail_tools <= 0
+        else 0
+    )
+    req_images = (
+        min(1, max(0, b.system_hard_image_calls - b.user_approved_image_calls))
+        if avail_images <= 0
+        else 0
+    )
+    req_revs = (
+        min(1, max(0, b.system_hard_revisions - b.user_approved_revisions))
+        if avail_revs <= 0
+        else 0
+    )
+    return req_tools, req_images, req_revs
+
+
 async def _load_observation_images(
     session: AsyncSession,
     record: EditSession | None,
     run: ToolRun,
     step: dict[str, Any],
 ) -> list[tuple[str, bytes]]:
-    """读取本步真实产出图（与原图参考）供多模态视觉观察；无图时返回空列表禁止盲调 VLM。"""
+    """读取本步真实产出图（与执行前/原图参考）供多模态视觉观察；无图时返回空列表禁止盲调 VLM。"""
     images: list[tuple[str, bytes]] = []
     result = run.result or {}
     receipt = result.get("receipt") or {}
     asset_ids = result.get("asset_ids") or []
     step_id = step["id"]
 
-    if record is not None and record.original_asset_id is not None:
-        orig_asset = await assets.get_for_user(session, run.user_id, record.original_asset_id)
-        if orig_asset is not None and orig_asset.kind != AssetKind.MASK:
-            try:
-                orig_bytes = await storage.get(orig_asset.storage_key)
-                images.append(("会话原图参考（original）", orig_bytes))
-            except Exception:
-                pass
+    # 优先附带该步骤执行前快照（或会话原图）作视觉保真对照
+    ref_asset_id_raw = step.get("pre_canvas_asset_id") or (
+        str(record.original_asset_id) if record is not None and record.original_asset_id else None
+    )
+    if ref_asset_id_raw:
+        try:
+            ref_asset = await assets.get_for_user(session, run.user_id, uuid.UUID(ref_asset_id_raw))
+            if ref_asset is not None and ref_asset.kind != AssetKind.MASK:
+                ref_bytes = await storage.get(ref_asset.storage_key)
+                ref_label = (
+                    f"步骤 {step_id} 执行前干净快照（pre_step:{step_id}）"
+                    if step.get("pre_canvas_asset_id")
+                    else "会话原图参考（original）"
+                )
+                images.append((ref_label, ref_bytes))
+        except Exception:
+            pass
 
     loaded_artifacts = 0
     for idx, raw_id in enumerate(asset_ids[:3]):
@@ -415,7 +502,7 @@ async def confirm_goal_turn(
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
 ) -> AgentRun:
-    """确认首次方案或二次核对卡：核验画布一致性、应用显式授权额度并启动执行时钟。"""
+    """确认首次方案或二次核对卡：区分已有修订计划应用与授权后补规划（replan_after_auth）。"""
     from app.services.agent import CannotConfirm
 
     state = load_goal_state(turn.goal_state)
@@ -438,12 +525,13 @@ async def confirm_goal_turn(
         state.phase = "awaiting_reconfirm"
         state.pending_reconfirm = PendingReconfirm(
             kind="canvas_changed",
+            reconfirm_mode="resume",
             reason="确认前检测到画布已被修改，请核对当前画布后再确认执行或取消。",
             canvas_key_at_pause=current_key,
             created_at=utcnow_iso(now),
         )
         turn.reply = state.pending_reconfirm.reason
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         await session.refresh(turn)
         return turn
@@ -459,13 +547,17 @@ async def confirm_goal_turn(
             "等待二次核对期间画布再次变化，请确认是否基于最新画布继续执行。"
         )
         turn.reply = state.pending_reconfirm.reason
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         await session.refresh(turn)
         return turn
 
-    # 2) 应用二次核对的扩容授权或待确认修订（严格受系统硬上限封顶）
+    # 2) 应用二次核对的扩容授权，并区分已有修订步骤与待生成修订方案（replan_after_auth）
     pending = state.pending_reconfirm
+    replan_after_auth_target: tuple[
+        str | None, str | None, Literal["observe_after", "receipt_warning", "tool_failure"]
+    ] | None = None
+
     if state.phase == "awaiting_reconfirm" and pending is not None:
         req_tools = max(extra_tool_calls, pending.proposed_extra_tool_calls)
         req_images = max(extra_image_calls, pending.proposed_extra_image_calls)
@@ -477,7 +569,7 @@ async def confirm_goal_turn(
                 extra_image_calls=req_images,
                 extra_revisions=req_revs,
             )
-        if pending.proposed_steps:
+        if pending.reconfirm_mode == "apply_proposed_steps" or pending.proposed_steps:
             new_steps: list[dict[str, Any]] = []
             for step in steps:
                 if step.get("superseded"):
@@ -495,6 +587,12 @@ async def confirm_goal_turn(
             if pending.ref_remap:
                 state.ref_remap.update(pending.ref_remap)
             state.budget.used_revisions += 1
+        elif pending.reconfirm_mode == "replan_after_auth":
+            replan_after_auth_target = (
+                pending.step_id,
+                pending.source_run_id,
+                pending.source_trigger or "receipt_warning",
+            )
         state.pending_reconfirm = None
     elif extra_tool_calls > 0 or extra_image_calls > 0 or extra_revisions > 0:
         grant_extra_budget(
@@ -525,8 +623,54 @@ async def confirm_goal_turn(
     start_execution_clock(state, now=now)
     turn.status = RunStatus.RUNNING
     turn.error = None
-    _save_turn(turn, steps, state)
+    _save_turn(turn, steps, state, now=now)
     await session.commit()
+
+    # 若此前 reconfirm 尚未生成修订计划，先在追加授权后补规划再执行，绝不直接 completed 交付缺陷图
+    if replan_after_auth_target is not None:
+        src_step_id, src_run_id, src_trigger = replan_after_auth_target
+        src_step = next(
+            (s for s in steps if s.get("id") == src_step_id and not s.get("superseded")),
+            None,
+        )
+        src_run = (
+            await session.get(ToolRun, uuid.UUID(src_run_id)) if src_run_id is not None else None
+        )
+        if src_step is None or src_run is None:
+            locked = await _lock_turn(session, turn.id)
+            if locked is not None:
+                st = load_goal_state(locked.goal_state)
+                if st is not None:
+                    pause_execution_clock(st, now=now)
+                    release_all_pending_reservations(st)
+                    st.phase = "failed"
+                    locked.status = RunStatus.FAILED
+                    locked.error = "缺少原观察步骤执行记录，无法生成修复方案，未交付缺陷图。"
+                    locked.reply = locked.error
+                    _save_turn(locked, _copy_steps(locked.plan), st, now=now)
+                    await session.commit()
+                    await session.refresh(locked)
+                    return locked
+            return turn
+
+        should_continue = await _enter_and_run_observation(
+            session,
+            turn.id,
+            src_step,
+            src_run,
+            trigger=src_trigger,
+            attempt=1,
+            post_auth_replan=True,
+            now=now,
+            observer_client=observer_client,
+        )
+        refreshed = await session.get(AgentRun, turn.id, populate_existing=True)
+        if not should_continue or refreshed is None:
+            return refreshed or turn
+        return await advance_goal_turn(
+            session, refreshed, now=now, observer_client=observer_client
+        )
+
     return await advance_goal_turn(session, turn, now=now, observer_client=observer_client)
 
 
@@ -574,7 +718,7 @@ async def cancel_goal_turn(
         not step.get("superseded") and step["status"] == plan_mod.RUNNING for step in steps
     )
     turn.status = RunStatus.RUNNING if has_inflight_running else RunStatus.CANCELED
-    _save_turn(turn, steps, state)
+    _save_turn(turn, steps, state, now=now)
     await session.commit()
     if old_token:
         await _release_obs_lease(turn.id, old_token)
@@ -591,7 +735,7 @@ async def advance_goal_turn(
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
 ) -> AgentRun:
-    """推进目标驱动轮次的下一步执行：核查超时、画布漂移与原子预算预占。"""
+    """推进目标驱动轮次的下一步执行：核查超时、画布漂移、执行前快照与原子预算预占。"""
     turn_id = turn.id
     while True:
         locked = await _lock_turn(session, turn_id)
@@ -616,7 +760,7 @@ async def advance_goal_turn(
             turn.status = RunStatus.FAILED
             turn.error = timeout_decision.reason
             turn.reply = timeout_decision.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             await session.refresh(turn)
             return turn
@@ -642,7 +786,7 @@ async def advance_goal_turn(
                 else ("canceled" if settled is RunStatus.CANCELED else "failed")
             )
             turn.status = settled
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             await session.refresh(turn)
             return turn
@@ -657,17 +801,19 @@ async def advance_goal_turn(
             state.phase = "failed"
             turn.status = RunStatus.FAILED
             turn.error = "编辑会话不存在，已停止执行。"
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             await session.refresh(turn)
             return turn
 
-        current_key = _canvas_key(LayerDocument.model_validate(record.document))
+        current_doc = LayerDocument.model_validate(record.document)
+        current_key = _canvas_key(current_doc)
         if current_key != state.authorization.expected_canvas_key:
             pause_execution_clock(state, now=now)
             state.phase = "awaiting_reconfirm"
             state.pending_reconfirm = PendingReconfirm(
                 kind="canvas_changed",
+                reconfirm_mode="resume",
                 reason="执行期间检测到画布已被手动修改，已暂停后续步骤，请核对后确认继续或取消。",
                 step_id=next_step["id"],
                 canvas_key_at_pause=current_key,
@@ -675,7 +821,7 @@ async def advance_goal_turn(
             )
             turn.status = RunStatus.QUEUED
             turn.reply = state.pending_reconfirm.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             await session.refresh(turn)
             return turn
@@ -701,6 +847,7 @@ async def advance_goal_turn(
                 state.phase = "awaiting_reconfirm"
                 state.pending_reconfirm = PendingReconfirm(
                     kind="budget_exceeded",
+                    reconfirm_mode="resume",
                     reason=budget_decision.reason,
                     step_id=next_step["id"],
                     canvas_key_at_pause=current_key,
@@ -710,12 +857,13 @@ async def advance_goal_turn(
                 )
                 turn.status = RunStatus.QUEUED
                 turn.reply = budget_decision.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             await session.refresh(turn)
             return turn
 
-        # 5) 创建 ToolRun 并提交预占记录后释放锁再派发
+        # 5) 记录执行前画布与图层干净快照，创建 ToolRun 并提交预占记录后释放锁再派发
+        _capture_pre_step_snapshot(next_step, record, current_doc)
         run = await tools.create_run(
             session,
             turn.user_id,
@@ -730,7 +878,7 @@ async def advance_goal_turn(
         next_step["pre_canvas_key"] = current_key
         next_step["pre_canvas_revision"] = record.revision
         turn.status = RunStatus.RUNNING
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         await session.refresh(run)
 
@@ -779,6 +927,109 @@ async def continue_goal_plan(
             await advance_goal_turn(session, refreshed, now=now, observer_client=observer_client)
 
 
+def _prepare_observation_checkpoint_in_tx(
+    turn: AgentRun,
+    steps: list[dict[str, Any]],
+    state: GoalState,
+    completed_step: dict[str, Any],
+    run: ToolRun,
+    *,
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure"],
+    attempt: int,
+    obs_lease_ttl_seconds: int,
+    now: datetime | None,
+) -> tuple[Literal["proceed", "skip_continue", "paused_or_failed"], dict[str, Any]]:
+    """在已持有的 AgentRun 行锁事务内原子预占 VLM 并写入 observing 检查点（消除崩溃窗口）。"""
+    receipt = (run.result or {}).get("receipt") or {}
+    checkpoint_token = uuid.uuid4().hex
+    obs_res_id = f"obs:{checkpoint_token}"
+
+    vlm_decision = reserve_vlm_call(
+        state, reservation_id=obs_res_id, purpose="observe", now=now
+    )
+    if not vlm_decision.allowed:
+        if vlm_decision.timed_out:
+            pause_execution_clock(state, now=now)
+            release_all_pending_reservations(state)
+            steps[:] = plan_mod.cancel_remaining(steps)
+            state.phase = "failed"
+            turn.status = RunStatus.FAILED
+            turn.error = vlm_decision.reason
+            turn.reply = vlm_decision.reason
+            return "paused_or_failed", {}
+        if trigger == "receipt_warning":
+            warnings = receipt.get("warnings") or []
+            req_t, req_i, req_r = _default_replan_budget_ask(state)
+            pause_execution_clock(state, now=now)
+            state.phase = "awaiting_reconfirm"
+            state.pending_reconfirm = PendingReconfirm(
+                kind="observer_reconfirm",
+                reconfirm_mode="replan_after_auth",
+                reason=(
+                    f"步骤回执触发告警（{'、'.join(str(w) for w in warnings)}），"
+                    f"但{vlm_decision.reason}请核对当前图片后再决定继续或取消。"
+                ),
+                step_id=completed_step["id"],
+                source_run_id=str(run.id),
+                source_trigger=trigger,
+                canvas_key_at_pause=state.authorization.expected_canvas_key,
+                proposed_extra_tool_calls=req_t,
+                proposed_extra_image_calls=req_i,
+                proposed_extra_revisions=req_r,
+                created_at=utcnow_iso(now),
+            )
+            turn.status = RunStatus.QUEUED
+            turn.reply = state.pending_reconfirm.reason
+            return "paused_or_failed", {}
+        state.observations.append(
+            {
+                "step_id": completed_step["id"],
+                "trigger": trigger,
+                "action": "skipped_vlm_budget",
+                "reason": vlm_decision.reason,
+                "at": utcnow_iso(now),
+            }
+        )
+        return "skip_continue", {}
+
+    current_dt = now or datetime.now(UTC)
+    if current_dt.tzinfo is None:
+        current_dt = current_dt.replace(tzinfo=UTC)
+    expected_plan_version = state.plan_version
+    expected_state_version = state.state_version + 1
+    state.phase = "observing"
+    state.checkpoint = ObservationCheckpoint(
+        token=checkpoint_token,
+        step_id=completed_step["id"],
+        run_id=str(run.id),
+        plan_version=expected_plan_version,
+        state_version=expected_state_version,
+        trigger=trigger,
+        started_at=utcnow_iso(current_dt),
+        lease_expires_at=utcnow_iso(current_dt + timedelta(seconds=obs_lease_ttl_seconds)),
+        attempts=attempt,
+    )
+    ctx = {
+        "checkpoint_token": checkpoint_token,
+        "obs_res_id": obs_res_id,
+        "expected_plan_version": expected_plan_version,
+        "expected_state_version": expected_state_version,
+        "goal_text": turn.goal,
+        "session_id": turn.session_id,
+        "receipt": receipt,
+        "remaining_snapshot": [
+            dict(s)
+            for s in steps
+            if not s.get("superseded") and s["status"] in {plan_mod.PENDING, plan_mod.WAITING}
+        ],
+        "deliverables_snapshot": [d.model_dump(mode="json") for d in state.deliverables],
+        "acceptance_snapshot": [a.model_dump(mode="json") for a in state.acceptance],
+        "budget_hint": budget_summary(state, now=current_dt),
+        "obs_lease_ttl_seconds": obs_lease_ttl_seconds,
+    }
+    return "proceed", ctx
+
+
 async def _handle_goal_step_terminal(
     session: AsyncSession,
     turn_id: uuid.UUID,
@@ -789,7 +1040,7 @@ async def _handle_goal_step_terminal(
     already_locked_turn: AgentRun | None = None,
     observer_client: MultimodalChatCallable | None = None,
 ) -> bool:
-    """处理单个步骤终态：失败按类型分流（不盲调 VLM），成功结算预算并按需进入中途观察。"""
+    """处理单个步骤终态：工具完成与 observing 检查点原子同事务提交，彻底关闭中间崩溃窗口。"""
     turn = (
         already_locked_turn
         if already_locked_turn is not None
@@ -845,7 +1096,7 @@ async def _handle_goal_step_terminal(
         steps = plan_mod.cancel_remaining(steps)
         state.phase = "canceled"
         turn.status = RunStatus(plan_mod.settle(steps))
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
@@ -870,11 +1121,11 @@ async def _handle_goal_step_terminal(
         state.phase = "failed"
         turn.status = RunStatus.FAILED
         turn.error = route.user_message
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
-    # 3) 成功态：结算预占预算、同步交付物状态与预期画布指纹
+    # 3) 成功态：结算预占预算、同步交付物与预期画布，并在同一事务内原子写入 observing 检查点
     settle_reservation(state, res_id, consumed=True)
     current["status"] = plan_mod.SUCCEEDED
 
@@ -900,25 +1151,69 @@ async def _handle_goal_step_terminal(
             state.authorization.expected_canvas_revision = record.revision
 
     trigger = _should_trigger_observation(current, steps, receipt)
-    _save_turn(turn, steps, state)
-    await session.commit()
-
     if trigger is None:
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
         return True
 
-    return await _run_mid_observation(
+    # 同事务原子写入 observing + checkpoint_token，避免工具完成与检查点创建之间的崩溃窗口
+    prep_status, obs_ctx = _prepare_observation_checkpoint_in_tx(
+        turn,
+        steps,
+        state,
+        current,
+        run,
+        trigger=trigger,
+        attempt=1,
+        obs_lease_ttl_seconds=_DEFAULT_OBS_LEASE_TTL_SECONDS,
+        now=now,
+    )
+    if prep_status == "paused_or_failed":
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
+        return False
+    if prep_status == "skip_continue":
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
+        return True
+
+    acquired = await _acquire_obs_lease(
+        turn_id,
+        obs_ctx["checkpoint_token"],
+        obs_ctx["obs_lease_ttl_seconds"],
+        force=False,
+    )
+    if not acquired:
+        # 已有并发观察者持有租约，撤销预占与检查点以免重复观察
+        settle_reservation(state, obs_ctx["obs_res_id"], consumed=False)
+        state.phase = "running"
+        state.checkpoint = None
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
+        return False
+
+    _save_turn(turn, steps, state, bump_version=True, now=now)
+    await session.commit()
+
+    await _schedule_delayed_recovery(
+        turn_id,
+        checkpoint_token=obs_ctx["checkpoint_token"],
+        delay_seconds=obs_ctx["obs_lease_ttl_seconds"] + 5,
+    )
+    return await _execute_observation_phase2_and_3(
         session,
         turn_id,
         current,
         run,
         trigger=trigger,
-        attempt=1,
+        obs_ctx=obs_ctx,
+        post_auth_replan=False,
         now=now,
         observer_client=observer_client,
     )
 
 
-async def _run_mid_observation(
+async def _enter_and_run_observation(
     session: AsyncSession,
     turn_id: uuid.UUID,
     completed_step: dict[str, Any],
@@ -928,17 +1223,11 @@ async def _run_mid_observation(
     attempt: int = 1,
     obs_lease_ttl_seconds: int = _DEFAULT_OBS_LEASE_TTL_SECONDS,
     force_acquire_lease: bool = False,
+    post_auth_replan: bool = False,
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
 ) -> bool:
-    """三阶段无锁中途视觉观察协议：
-    Phase 1（短事务持锁）写入检查点 token + 预占 VLM 额度 + 获取 Redis 租约 -> 立即释放行锁；
-    Phase 2（无锁）加载真实图片并调用多模态观察模型；
-    Phase 3（短事务重锁）按 checkpoint_token + plan_version + state_version 做严格 CAS 核验。
-    """
-    from app.services import agent as agent_service
-
-    # --- Phase 1: 加锁写入检查点并释放数据库行锁 ---
+    """独立进入三阶段无锁观察（用于租约过期恢复或用户追加授权后的 replan_after_auth）。"""
     turn = await _lock_turn(session, turn_id)
     if turn is None or turn.status is not RunStatus.RUNNING:
         await session.commit()
@@ -949,98 +1238,93 @@ async def _run_mid_observation(
         return False
 
     steps = _copy_steps(turn.plan)
-    receipt = (run.result or {}).get("receipt") or {}
-    checkpoint_token = uuid.uuid4().hex
-    obs_res_id = f"obs:{checkpoint_token}"
-
-    vlm_decision = reserve_vlm_call(
-        state, reservation_id=obs_res_id, purpose="observe", now=now
+    prep_status, obs_ctx = _prepare_observation_checkpoint_in_tx(
+        turn,
+        steps,
+        state,
+        completed_step,
+        run,
+        trigger=trigger,
+        attempt=attempt,
+        obs_lease_ttl_seconds=obs_lease_ttl_seconds,
+        now=now,
     )
-    if not vlm_decision.allowed:
-        if vlm_decision.timed_out:
-            pause_execution_clock(state, now=now)
-            release_all_pending_reservations(state)
-            steps = plan_mod.cancel_remaining(steps)
-            state.phase = "failed"
-            turn.status = RunStatus.FAILED
-            turn.error = vlm_decision.reason
-            turn.reply = vlm_decision.reason
-            _save_turn(turn, steps, state)
-            await session.commit()
-            return False
-        if trigger == "receipt_warning":
-            warnings = receipt.get("warnings") or []
-            pause_execution_clock(state, now=now)
-            state.phase = "awaiting_reconfirm"
-            state.pending_reconfirm = PendingReconfirm(
-                kind="observer_reconfirm",
-                reason=(
-                    f"步骤回执触发告警（{'、'.join(str(w) for w in warnings)}），"
-                    f"但{vlm_decision.reason}请核对当前图片后再决定继续或取消。"
-                ),
-                step_id=completed_step["id"],
-                canvas_key_at_pause=state.authorization.expected_canvas_key,
-                created_at=utcnow_iso(now),
-            )
-            turn.status = RunStatus.QUEUED
-            turn.reply = state.pending_reconfirm.reason
-            _save_turn(turn, steps, state)
-            await session.commit()
-            return False
-        state.observations.append(
-            {
-                "step_id": completed_step["id"],
-                "trigger": trigger,
-                "action": "skipped_vlm_budget",
-                "reason": vlm_decision.reason,
-                "at": utcnow_iso(now),
-            }
-        )
-        _save_turn(turn, steps, state)
+    if prep_status == "paused_or_failed":
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
+        return False
+    if prep_status == "skip_continue":
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return True
 
     acquired = await _acquire_obs_lease(
-        turn_id, checkpoint_token, obs_lease_ttl_seconds, force=force_acquire_lease
+        turn_id,
+        obs_ctx["checkpoint_token"],
+        obs_ctx["obs_lease_ttl_seconds"],
+        force=force_acquire_lease,
     )
     if not acquired:
-        settle_reservation(state, obs_res_id, consumed=False)
-        _save_turn(turn, steps, state, bump_version=False)
+        settle_reservation(state, obs_ctx["obs_res_id"], consumed=False)
+        state.phase = "running"
+        state.checkpoint = None
+        _save_turn(turn, steps, state, bump_version=False, now=now)
         await session.commit()
         return False
 
-    current_dt = now or datetime.now(UTC)
-    if current_dt.tzinfo is None:
-        current_dt = current_dt.replace(tzinfo=UTC)
-    expected_plan_version = state.plan_version
-    expected_state_version = state.state_version + 1
-    state.phase = "observing"
-    state.checkpoint = ObservationCheckpoint(
-        token=checkpoint_token,
-        step_id=completed_step["id"],
-        run_id=str(run.id),
-        plan_version=expected_plan_version,
-        state_version=expected_state_version,
-        trigger=trigger,
-        started_at=utcnow_iso(current_dt),
-        lease_expires_at=utcnow_iso(current_dt + timedelta(seconds=obs_lease_ttl_seconds)),
-        attempts=attempt,
-    )
-    _save_turn(turn, steps, state, bump_version=True)
-
-    goal_text = turn.goal
-    session_id = turn.session_id
-    remaining_snapshot = [
-        dict(s)
-        for s in steps
-        if not s.get("superseded") and s["status"] in {plan_mod.PENDING, plan_mod.WAITING}
-    ]
-    deliverables_snapshot = [d.model_dump(mode="json") for d in state.deliverables]
-    acceptance_snapshot = [a.model_dump(mode="json") for a in state.acceptance]
-    budget_hint = budget_summary(state, now=current_dt)
-
-    # 立即提交并释放 AgentRun 行锁！
+    _save_turn(turn, steps, state, bump_version=True, now=now)
     await session.commit()
+
+    await _schedule_delayed_recovery(
+        turn_id,
+        checkpoint_token=obs_ctx["checkpoint_token"],
+        delay_seconds=obs_ctx["obs_lease_ttl_seconds"] + 5,
+    )
+    return await _execute_observation_phase2_and_3(
+        session,
+        turn_id,
+        completed_step,
+        run,
+        trigger=trigger,
+        obs_ctx=obs_ctx,
+        post_auth_replan=post_auth_replan,
+        now=now,
+        observer_client=observer_client,
+    )
+
+
+async def _execute_observation_phase2_and_3(
+    session: AsyncSession,
+    turn_id: uuid.UUID,
+    completed_step: dict[str, Any],
+    run: ToolRun,
+    *,
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure"],
+    obs_ctx: dict[str, Any],
+    post_auth_replan: bool = False,
+    now: datetime | None = None,
+    observer_client: MultimodalChatCallable | None = None,
+) -> bool:
+    """Phase 2（无锁调用多模态观察模型）+ Phase 3（重锁严格 CAS 核验并落库决策）。"""
+    from app.services import agent as agent_service
+
+    checkpoint_token = obs_ctx["checkpoint_token"]
+    obs_res_id = obs_ctx["obs_res_id"]
+    expected_plan_version = obs_ctx["expected_plan_version"]
+    expected_state_version = obs_ctx["expected_state_version"]
+    receipt = obs_ctx["receipt"]
+
+    authorization_note = (
+        (
+            "用户已同意你刚才提出的追加授权请求，当前可用修订与编辑额度已更新（见 budget_state）。"
+            f"请立即输出 action='revise'，并给出使用 {f'r{expected_plan_version + 1}_'} 前缀的完整 "
+            "revised_steps、deliverable_updates 与 ref_remap；若上一步已写回画布且损坏，"
+            f"修复步骤必须使用 artifact_ref='pre_step:{completed_step['id']}'（或 'original'）"
+            "基于干净快照重编，严禁在损坏画布上叠加。"
+        )
+        if post_auth_replan
+        else None
+    )
 
     # --- Phase 2: 无锁加载图片并调用多模态观察模型 ---
     obs_result: ObservationResult | None = None
@@ -1048,7 +1332,7 @@ async def _run_mid_observation(
     obs_error: str | None = None
     try:
         try:
-            record = await sessions.load_fresh(session, session_id)
+            record = await sessions.load_fresh(session, obs_ctx["session_id"])
         except sessions.SessionNotFound:
             record = None
         canvas_summary = (
@@ -1057,7 +1341,6 @@ async def _run_mid_observation(
             else "画布摘要不可用"
         )
         images = await _load_observation_images(session, record, run, completed_step)
-        # 读取完毕后释放读事务，不在外部 LLM 调用期间占连接
         await session.commit()
 
         if not images:
@@ -1065,17 +1348,18 @@ async def _run_mid_observation(
         else:
             obs_result = await observe_multimodal(
                 ObservationRequest(
-                    goal=goal_text,
+                    goal=obs_ctx["goal_text"],
                     completed_step=completed_step,
                     receipt=receipt,
-                    remaining_steps=remaining_snapshot,
-                    deliverables=deliverables_snapshot,
-                    acceptance=acceptance_snapshot,
+                    remaining_steps=obs_ctx["remaining_snapshot"],
+                    deliverables=obs_ctx["deliverables_snapshot"],
+                    acceptance=obs_ctx["acceptance_snapshot"],
                     canvas_summary=canvas_summary,
                     artifact_images=images,
                     trigger=trigger,
-                    budget_hint=budget_hint,
+                    budget_hint=obs_ctx["budget_hint"],
                     next_batch_prefix=f"r{expected_plan_version + 1}_",
+                    authorization_note=authorization_note,
                 ),
                 model_client=observer_client,
             )
@@ -1100,7 +1384,6 @@ async def _run_mid_observation(
             or state.checkpoint.plan_version != expected_plan_version
             or state.state_version != expected_state_version
         ):
-            # 并发取消、租约过期已被接管或迟到响应：严格丢弃，绝不覆盖新状态
             logger.info(
                 "丢弃过期或并发取消后的中途观察结果 turn_id=%s token=%s",
                 turn_id,
@@ -1123,23 +1406,17 @@ async def _run_mid_observation(
                     "at": utcnow_iso(now),
                 }
             )
-            if trigger == "receipt_warning":
+            if trigger == "receipt_warning" or post_auth_replan:
                 pause_execution_clock(state, now=now)
-                state.phase = "awaiting_reconfirm"
-                state.pending_reconfirm = PendingReconfirm(
-                    kind="observer_reconfirm",
-                    reason="步骤回执出现告警且无法读取视觉产物，请核对后决定继续或取消。",
-                    step_id=completed_step["id"],
-                    canvas_key_at_pause=state.authorization.expected_canvas_key,
-                    created_at=utcnow_iso(now),
-                )
-                turn.status = RunStatus.QUEUED
-                turn.reply = state.pending_reconfirm.reason
-                _save_turn(turn, steps, state)
+                state.phase = "failed"
+                turn.status = RunStatus.FAILED
+                turn.error = "步骤回执存在告警且无法读取视觉产物，已中止交付，请人工核对。"
+                turn.reply = turn.error
+                _save_turn(turn, steps, state, now=now)
                 await session.commit()
                 return False
             state.phase = "running"
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             return True
 
@@ -1149,17 +1426,20 @@ async def _run_mid_observation(
             state.phase = "awaiting_reconfirm"
             state.pending_reconfirm = PendingReconfirm(
                 kind="observer_reconfirm",
+                reconfirm_mode="replan_after_auth" if post_auth_replan else "resume",
                 reason=(
                     f"中途视觉观察调用失败（{obs_error or '服务暂不可用'}），"
                     "请核对当前图片后决定继续或取消。"
                 ),
                 step_id=completed_step["id"],
+                source_run_id=str(run.id),
+                source_trigger=trigger,
                 canvas_key_at_pause=state.authorization.expected_canvas_key,
                 created_at=utcnow_iso(now),
             )
             turn.status = RunStatus.QUEUED
             turn.reply = state.pending_reconfirm.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             return False
 
@@ -1168,6 +1448,7 @@ async def _run_mid_observation(
             {
                 "step_id": completed_step["id"],
                 "trigger": trigger,
+                "post_auth_replan": post_auth_replan,
                 "action": obs_result.action,
                 "visual_assessment": obs_result.visual_assessment,
                 "reason": obs_result.reason,
@@ -1176,8 +1457,23 @@ async def _run_mid_observation(
         )
 
         if obs_result.action == "continue":
+            # 防止授权后补规划阶段模型返回 continue 且无剩余步骤时误将缺陷图标为 completed
+            has_remaining = any(
+                not s.get("superseded") and s["status"] in {plan_mod.PENDING, plan_mod.WAITING}
+                for s in steps
+            )
+            if post_auth_replan and (trigger == "receipt_warning" or not has_remaining):
+                pause_execution_clock(state, now=now)
+                release_all_pending_reservations(state)
+                state.phase = "failed"
+                turn.status = RunStatus.FAILED
+                turn.error = "已获得追加授权，但模型未生成可执行的修复步骤，未交付原缺陷图。"
+                turn.reply = turn.error
+                _save_turn(turn, steps, state, now=now)
+                await session.commit()
+                return False
             state.phase = "running"
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             return True
 
@@ -1189,16 +1485,30 @@ async def _run_mid_observation(
             turn.status = RunStatus.FAILED
             turn.reply = obs_result.user_message or obs_result.reason
             turn.error = obs_result.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             return False
 
         if obs_result.action == "reconfirm":
+            if post_auth_replan and not obs_result.revised_steps:
+                pause_execution_clock(state, now=now)
+                release_all_pending_reservations(state)
+                state.phase = "failed"
+                turn.status = RunStatus.FAILED
+                turn.error = "用户已确认追加授权，但模型仍未输出可执行修复步骤，已中止交付缺陷图。"
+                turn.reply = obs_result.user_message or turn.error
+                _save_turn(turn, steps, state, now=now)
+                await session.commit()
+                return False
+
             pause_execution_clock(state, now=now)
             pending = PendingReconfirm(
                 kind="observer_reconfirm",
+                reconfirm_mode="resume",
                 reason=obs_result.reason,
                 step_id=completed_step["id"],
+                source_run_id=str(run.id),
+                source_trigger=trigger,
                 canvas_key_at_pause=state.authorization.expected_canvas_key,
                 created_at=utcnow_iso(now),
             )
@@ -1210,7 +1520,14 @@ async def _run_mid_observation(
                 if rec is not None:
                     doc = LayerDocument.model_validate(rec.document)
                     outcome = validate_and_build_revision(
-                        steps, state, obs_result, document=doc, goal=turn.goal
+                        steps,
+                        state,
+                        obs_result,
+                        document=doc,
+                        goal=turn.goal,
+                        completed_step_id=completed_step["id"],
+                        completed_step_receipt=receipt,
+                        trigger=trigger,
                     )
                     if outcome.status in {"apply", "needs_reconfirm"}:
                         compat_ok, compat_reason, checked_steps = (
@@ -1222,17 +1539,26 @@ async def _run_mid_observation(
                             pending.kind = "selection_incompatible"
                             pending.reason = compat_reason
                         else:
+                            pending.reconfirm_mode = "apply_proposed_steps"
                             pending.proposed_steps = checked_steps
                             pending.proposed_deliverables = outcome.updated_deliverables
                             pending.ref_remap = outcome.ref_remap
                             pending.proposed_extra_tool_calls = outcome.extra_tool_calls
                             pending.proposed_extra_image_calls = outcome.extra_image_calls
                             pending.proposed_extra_revisions = outcome.extra_revisions
+            else:
+                # 关键修复：模型返回空步骤 reconfirm 时，标为 replan_after_auth 并推算默认申请额度
+                pending.reconfirm_mode = "replan_after_auth"
+                req_t, req_i, req_r = _default_replan_budget_ask(state)
+                pending.proposed_extra_tool_calls = req_t
+                pending.proposed_extra_image_calls = req_i
+                pending.proposed_extra_revisions = req_r
+
             state.phase = "awaiting_reconfirm"
             state.pending_reconfirm = pending
             turn.status = RunStatus.QUEUED
             turn.reply = obs_result.user_message or pending.reason
-            _save_turn(turn, steps, state)
+            _save_turn(turn, steps, state, now=now)
             await session.commit()
             return False
 
@@ -1243,6 +1569,9 @@ async def _run_mid_observation(
             steps,
             state,
             completed_step=completed_step,
+            completed_run=run,
+            completed_receipt=receipt,
+            trigger=trigger,
             obs_result=obs_result,
             now=now,
         )
@@ -1257,10 +1586,13 @@ async def _apply_observer_revision(
     state: GoalState,
     *,
     completed_step: dict[str, Any],
+    completed_run: ToolRun,
+    completed_receipt: dict[str, Any],
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure"],
     obs_result: ObservationResult,
     now: datetime | None = None,
 ) -> bool:
-    """应用观察决策的 revise 分支：完整校验多批次步骤、显式依赖、交付物重映射、选区与双层预算。"""
+    """应用观察决策的 revise 分支：校验多批次步骤、干净回退源、交付物重映射、选区与双层预算。"""
     try:
         record = await sessions.load_fresh(session, turn.session_id)
     except sessions.SessionNotFound:
@@ -1270,14 +1602,21 @@ async def _apply_observer_revision(
         state.phase = "failed"
         turn.status = RunStatus.FAILED
         turn.error = "会话不存在，无法应用修订方案。"
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
     document = LayerDocument.model_validate(record.document)
     current_key = _canvas_key(document)
     outcome = validate_and_build_revision(
-        steps, state, obs_result, document=document, goal=turn.goal
+        steps,
+        state,
+        obs_result,
+        document=document,
+        goal=turn.goal,
+        completed_step_id=completed_step["id"],
+        completed_step_receipt=completed_receipt,
+        trigger=trigger,
     )
 
     if outcome.status == "rejected_hard_limit":
@@ -1288,7 +1627,7 @@ async def _apply_observer_revision(
         turn.status = RunStatus.FAILED
         turn.error = outcome.reason
         turn.reply = outcome.reason
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
@@ -1297,18 +1636,20 @@ async def _apply_observer_revision(
         state.phase = "awaiting_reconfirm"
         state.pending_reconfirm = PendingReconfirm(
             kind="goal_change" if outcome.status == "rejected_drift" else "observer_reconfirm",
+            reconfirm_mode="replan_after_auth",
             reason=outcome.reason,
             step_id=completed_step["id"],
+            source_run_id=str(completed_run.id),
+            source_trigger=trigger,
             canvas_key_at_pause=current_key,
             created_at=utcnow_iso(now),
         )
         turn.status = RunStatus.QUEUED
         turn.reply = f"中途观察提出的调整未通过目标防漂移校验，已暂停核对：{outcome.reason}"
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
-    # 继承原选区前严格校验画布几何与目标图层兼容性
     compat_ok, compat_reason, checked_steps = await _validate_selection_for_steps(
         session, record, state, outcome.new_steps
     )
@@ -1317,25 +1658,30 @@ async def _apply_observer_revision(
         state.phase = "awaiting_reconfirm"
         state.pending_reconfirm = PendingReconfirm(
             kind="selection_incompatible",
+            reconfirm_mode="replan_after_auth",
             reason=compat_reason,
             step_id=completed_step["id"],
+            source_run_id=str(completed_run.id),
+            source_trigger=trigger,
             canvas_key_at_pause=current_key,
             created_at=utcnow_iso(now),
         )
         turn.status = RunStatus.QUEUED
         turn.reply = compat_reason
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
-    # 超出用户授权（但未超系统硬上限）：挂起 awaiting_reconfirm 交由用户显式扩容并确认新批次
     if outcome.status == "needs_reconfirm":
         pause_execution_clock(state, now=now)
         state.phase = "awaiting_reconfirm"
         state.pending_reconfirm = PendingReconfirm(
             kind="budget_exceeded",
+            reconfirm_mode="apply_proposed_steps",
             reason=outcome.reason,
             step_id=completed_step["id"],
+            source_run_id=str(completed_run.id),
+            source_trigger=trigger,
             canvas_key_at_pause=current_key,
             proposed_extra_tool_calls=outcome.extra_tool_calls,
             proposed_extra_image_calls=outcome.extra_image_calls,
@@ -1347,11 +1693,10 @@ async def _apply_observer_revision(
         )
         turn.status = RunStatus.QUEUED
         turn.reply = obs_result.user_message or outcome.reason
-        _save_turn(turn, steps, state)
+        _save_turn(turn, steps, state, now=now)
         await session.commit()
         return False
 
-    # 落在用户授权内且全部防漂移与选区核验通过：追加新批次、保留已完成步骤、更新重映射
     archived: list[dict[str, Any]] = []
     for step in steps:
         if step.get("superseded"):
@@ -1370,94 +1715,179 @@ async def _apply_observer_revision(
         state.ref_remap.update(outcome.ref_remap)
     state.budget.used_revisions += 1
     state.phase = "running"
-    _save_turn(turn, merged_steps, state)
+    _save_turn(turn, merged_steps, state, now=now)
     await session.commit()
     return True
 
 
-async def recover_stale_observation(
+async def recover_goal_turn_state(
     session: AsyncSession,
     turn_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    grace_seconds: int = _DEFAULT_RUNNING_STALE_GRACE_SECONDS,
     max_attempts: int = _MAX_OBS_RECOVERY_ATTEMPTS,
     observer_client: MultimodalChatCallable | None = None,
 ) -> bool:
-    """显式恢复触发机制：检测租约丢失或过期的 observing 节点，签发新 token 重入或安全挂起。"""
+    """统一自动恢复入口：覆盖 observing 租约过期、ToolRun 已终态回调丢失与 running 滞留推进。"""
     locked = await _lock_turn(session, turn_id)
     if locked is None or locked.status is not RunStatus.RUNNING:
         await session.commit()
         return False
 
     state = load_goal_state(locked.goal_state)
-    if state is None or state.phase != "observing" or state.checkpoint is None:
+    if state is None:
         await session.commit()
         return False
 
-    checkpoint = state.checkpoint
     current_dt = now or datetime.now(UTC)
     if current_dt.tzinfo is None:
         current_dt = current_dt.replace(tzinfo=UTC)
-    expires_at = parse_iso(checkpoint.lease_expires_at)
-
-    lease_held = await _is_obs_lease_held(turn_id, checkpoint.token)
-    if lease_held and expires_at is not None and current_dt < expires_at:
-        # 原 worker 仍持有有效租约且未过期，禁止重复恢复
-        await session.commit()
-        return False
-
     steps = _copy_steps(locked.plan)
-    settle_reservation(state, f"obs:{checkpoint.token}", consumed=False)
-    old_token = checkpoint.token
-    next_attempt = checkpoint.attempts + 1
-    trigger = checkpoint.trigger
 
-    step = next(
-        (s for s in steps if s.get("id") == checkpoint.step_id and not s.get("superseded")),
-        None,
-    )
-    run = await session.get(ToolRun, uuid.UUID(checkpoint.run_id))
+    # 场景 A：observing 节点租约过期或 worker 中断
+    if state.phase == "observing" and state.checkpoint is not None:
+        checkpoint = state.checkpoint
+        expires_at = parse_iso(checkpoint.lease_expires_at)
+        lease_held = await _is_obs_lease_held(turn_id, checkpoint.token)
+        if lease_held and expires_at is not None and current_dt < expires_at:
+            await session.commit()
+            return False
 
-    if checkpoint.attempts >= max_attempts or step is None or run is None:
-        pause_execution_clock(state, now=current_dt)
-        state.checkpoint = None
-        state.phase = "awaiting_reconfirm"
-        state.pending_reconfirm = PendingReconfirm(
-            kind="observation_recovery_exhausted",
-            reason="中途视觉观察多次超时未能完成，请核对当前图片后决定继续或取消。",
-            step_id=checkpoint.step_id,
-            canvas_key_at_pause=state.authorization.expected_canvas_key,
-            created_at=utcnow_iso(current_dt),
+        settle_reservation(state, f"obs:{checkpoint.token}", consumed=False)
+        old_token = checkpoint.token
+        next_attempt = checkpoint.attempts + 1
+        trigger = checkpoint.trigger
+        step = next(
+            (s for s in steps if s.get("id") == checkpoint.step_id and not s.get("superseded")),
+            None,
         )
-        locked.status = RunStatus.QUEUED
-        locked.reply = state.pending_reconfirm.reason
-        _save_turn(locked, steps, state)
+        run = await session.get(ToolRun, uuid.UUID(checkpoint.run_id))
+
+        if checkpoint.attempts >= max_attempts or step is None or run is None:
+            pause_execution_clock(state, now=current_dt)
+            state.checkpoint = None
+            state.phase = "awaiting_reconfirm"
+            state.pending_reconfirm = PendingReconfirm(
+                kind="observation_recovery_exhausted",
+                reconfirm_mode="resume",
+                reason="中途视觉观察多次超时未能完成，请核对当前图片后决定继续或取消。",
+                step_id=checkpoint.step_id,
+                source_run_id=checkpoint.run_id,
+                source_trigger=trigger,
+                canvas_key_at_pause=state.authorization.expected_canvas_key,
+                created_at=utcnow_iso(current_dt),
+            )
+            locked.status = RunStatus.QUEUED
+            locked.reply = state.pending_reconfirm.reason
+            _save_turn(locked, steps, state, now=current_dt)
+            await session.commit()
+            await _release_obs_lease(turn_id, old_token)
+            return True
+
+        state.checkpoint = None
+        state.phase = "running"
+        _save_turn(locked, steps, state, now=current_dt)
         await session.commit()
         await _release_obs_lease(turn_id, old_token)
+
+        should_continue = await _enter_and_run_observation(
+            session,
+            turn_id,
+            step,
+            run,
+            trigger=trigger,
+            attempt=next_attempt,
+            force_acquire_lease=True,
+            now=current_dt,
+            observer_client=observer_client,
+        )
+        if should_continue:
+            refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+            if refreshed is not None:
+                await advance_goal_turn(
+                    session, refreshed, now=current_dt, observer_client=observer_client
+                )
         return True
 
-    # 释放旧检查点并推进 state_version，令旧 worker 的迟到响应必然被 CAS 丢弃
-    state.checkpoint = None
-    state.phase = "running"
-    _save_turn(locked, steps, state)
-    await session.commit()
-    await _release_obs_lease(turn_id, old_token)
+    # 场景 B：ToolRun 已在数据库落库终态，但 worker 在回调 continue_goal_plan 前崩溃
+    if state.phase == "running":
+        for step in steps:
+            if (
+                not step.get("superseded")
+                and step["status"] in {plan_mod.QUEUED, plan_mod.RUNNING}
+                and step.get("run_id")
+            ):
+                run = await session.get(
+                    ToolRun, uuid.UUID(step["run_id"]), populate_existing=True
+                )
+                if run is not None and run.status.is_terminal:
+                    fk = FailureKind(run.failure_kind) if run.failure_kind else None
+                    await continue_goal_plan(
+                        session,
+                        locked,
+                        run,
+                        failure_kind=fk,
+                        now=current_dt,
+                        observer_client=observer_client,
+                    )
+                    return True
 
-    should_continue = await _run_mid_observation(
-        session,
-        turn_id,
-        step,
-        run,
-        trigger=trigger,
-        attempt=next_attempt,
-        force_acquire_lease=True,
-        now=current_dt,
-        observer_client=observer_client,
-    )
-    if should_continue:
-        refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
-        if refreshed is not None:
+        # 场景 C：无在途步骤但仍有就绪步骤或未收敛终态，且超过静默宽限期（步骤提交后崩溃）
+        has_inflight = any(
+            not s.get("superseded") and s["status"] in {plan_mod.QUEUED, plan_mod.RUNNING}
+            for s in steps
+        )
+        last_prog = parse_iso(state.last_progress_at)
+        stalled = (
+            last_prog is None
+            or (current_dt - last_prog).total_seconds() >= max(0, grace_seconds)
+        )
+        if not has_inflight and stalled:
+            await session.commit()
             await advance_goal_turn(
-                session, refreshed, now=current_dt, observer_client=observer_client
+                session, locked, now=current_dt, observer_client=observer_client
             )
-    return True
+            return True
+
+    await session.commit()
+    return False
+
+
+# 向后兼容别名
+recover_stale_observation = recover_goal_turn_state
+
+
+async def scan_stale_goal_turns(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+    grace_seconds: int = _DEFAULT_RUNNING_STALE_GRACE_SECONDS,
+    observer_client: MultimodalChatCallable | None = None,
+    limit: int = 50,
+) -> list[uuid.UUID]:
+    """定时扫描所有处于 RUNNING 的目标驱动轮次并触发安全幂等恢复。"""
+    turn_ids = list(
+        await session.scalars(
+            select(AgentRun.id)
+            .where(AgentRun.status == RunStatus.RUNNING, AgentRun.goal_state.isnot(None))
+            .order_by(AgentRun.created_at)
+            .limit(limit)
+        )
+    )
+    recovered: list[uuid.UUID] = []
+    for tid in turn_ids:
+        try:
+            did = await recover_goal_turn_state(
+                session,
+                tid,
+                now=now,
+                grace_seconds=grace_seconds,
+                observer_client=observer_client,
+            )
+            if did:
+                recovered.append(tid)
+        except Exception:
+            logger.exception("定时扫描恢复目标驱动轮次异常 turn_id=%s", tid)
+            await session.rollback()
+    return recovered

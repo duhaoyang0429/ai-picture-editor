@@ -407,3 +407,171 @@ async def test_phase22b_real_db_concurrent_cancel_during_observing(signed_in, mo
     assert after["goal_phase"] == "canceled"
     assert after["steps"][1]["status"] == "canceled"
     _ = (UTC, datetime, timedelta)
+
+
+async def test_phase22_fullstack_canvas_corrupted_case2_reconfirm_replan_uses_pre_step_clean_source(
+    signed_in, monkeypatch
+):
+    """真实 DB/Redis/MinIO：replace_region 写回透明损坏图 -> Case 2 空步骤 reconfirm ->
+    HTTP /confirm 补规划 -> pre_step:s1 传入干净原图给生图模型 -> 成功交付干净成品 + 扫描恢复验证。
+    """
+    from app.edits.pixels import transparent_pixel_ratio
+    from app.tasks.tools import scan_stale_goal_turns
+
+    received_inputs_transparent_ratio: list[float] = []
+    edit_calls = 0
+
+    async def fake_edit(request, on_progress=None):
+        nonlocal edit_calls
+        edit_calls += 1
+        received_inputs_transparent_ratio.append(
+            transparent_pixel_ratio(request.image, alpha_threshold=250)
+        )
+        if edit_calls == 1:
+            # 第 1 次模拟产生 85% 透明损坏图（写回画布）
+            img = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+            for x in range(200, 400):
+                for y in range(200, 400):
+                    img.putpixel((x, y), (220, 40, 40, 255))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return [buf.getvalue()]
+        # 第 2 次基于干净 pre_step:s1 生成完全不透明成品
+        return [_png_bytes((600, 600), (245, 240, 230, 255))]
+
+    async def fake_plan_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_t10_plan",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "白色不透明商品促销图。",
+                        "summary": "局部修改价格文字。",
+                        "steps": [
+                            {"tool": "replace_region", "params": {"prompt": "把 ¥199 改为 ¥149"}}
+                        ],
+                        "deliverables": [
+                            {
+                                "deliverable_id": "d1",
+                                "artifact_ref": "step:s1",
+                                "description": "改价促销图",
+                                "ratio": "1:1",
+                            }
+                        ],
+                        "acceptance": [
+                            {
+                                "id": "c1",
+                                "description": "价签显示 ¥149 且全图不透明",
+                                "required": True,
+                                "check_by": "ocr",
+                            }
+                        ],
+                    },
+                }
+            ],
+            prompt_tokens=1200,
+            completion_tokens=200,
+            total_tokens=1400,
+        )
+
+    obs_calls = 0
+
+    async def fake_obs_client(messages, tools, tool_choice):
+        nonlocal obs_calls
+        obs_calls += 1
+        if obs_calls == 1:
+            # 回放真实 Case 2 空步骤 reconfirm
+            return MultimodalModelResponse(
+                tool_calls=[
+                    {
+                        "id": "call_obs_1",
+                        "name": "submit_observation_decision",
+                        "args": {
+                            "action": "reconfirm",
+                            "visual_assessment": "透明区域超过 80%，原有背景损坏。",
+                            "reason": "已用完 1 次授权额度，需用户同意追加 1 次编辑修复。",
+                            "user_message": "检测到背景异常透明，是否允许再编辑一次？",
+                            "revised_steps": [],
+                            "deliverable_updates": [],
+                            "ref_remap": {},
+                        },
+                    }
+                ]
+            )
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_obs_2",
+                    "name": "submit_observation_decision",
+                    "args": {
+                        "action": "revise",
+                        "visual_assessment": "使用执行前干净快照重新编辑。",
+                        "reason": "使用 pre_step:s1 避免在损坏画布上叠加",
+                        "revised_steps": [
+                            {
+                                "tool": "replace_region",
+                                "params": {
+                                    "artifact_ref": "pre_step:s1",
+                                    "prompt": "保持原背景完整不透明，仅将 ¥199 改为 ¥149",
+                                },
+                            }
+                        ],
+                        "deliverable_updates": [
+                            {"deliverable_id": "d1", "artifact_ref": "step:r2_1"}
+                        ],
+                        "ref_remap": {"step:s1": "step:r2_1"},
+                    },
+                }
+            ]
+        )
+
+    monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
+    monkeypatch.setattr(
+        goal_agent,
+        "plan_multimodal",
+        lambda req, **kw: _real_plan_multimodal(req, model_client=fake_plan_client),
+    )
+    monkeypatch.setattr(
+        goal_agent,
+        "observe_multimodal",
+        lambda req, **kw: _real_observe_multimodal(req, model_client=fake_obs_client),
+    )
+
+    session = await open_session(signed_in, image=scene())
+    sid = session["id"]
+    url = f"/api/sessions/{sid}"
+
+    turn = (
+        await signed_in.post(
+            f"{url}/messages", json={"text": "把价格改为 ¥149", "mode": "multimodal"}
+        )
+    ).json()
+    assert turn["status"] == "queued"
+
+    # 1) 首次确认并跑 s1 -> replace_region 写回损坏画布 -> 触发告警观察 -> 空步骤 reconfirm
+    await signed_in.post(f"{url}/messages/{turn['id']}/confirm")
+    paused = await _run_queued_steps(sid, signed_in)
+    assert paused["status"] == "queued"
+    assert paused["goal_phase"] == "awaiting_reconfirm"
+    assert paused["pending_reconfirm"]["reconfirm_mode"] == "replan_after_auth"
+
+    # 2) 用户直接点击 HTTP /confirm -> 自动补规划 r2_1(pre_step:s1) 并派发执行！
+    resumed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    assert resumed["status"] == "running"
+    assert resumed["plan_version"] == 2
+    assert [s["id"] for s in resumed["steps"]] == ["s1", "r2_1"]
+
+    # 3) 执行 r2_1 -> 核实生图模型收到的输入是完全不透明的干净原图（非已污染画布！）
+    finished = await _run_queued_steps(sid, signed_in)
+    assert finished["status"] == "succeeded"
+    assert finished["goal_phase"] == "completed"
+    assert finished["deliverables"][0]["artifact_ref"] == "step:r2_1"
+    assert finished["deliverables"][0]["status"] == "ready"
+    assert edit_calls == 2
+    assert received_inputs_transparent_ratio[0] < 0.01
+    assert received_inputs_transparent_ratio[1] < 0.01
+
+    # 4) 验证定时扫描任务对健康/已完成库状态返回 0
+    assert await scan_stale_goal_turns({}) == 0

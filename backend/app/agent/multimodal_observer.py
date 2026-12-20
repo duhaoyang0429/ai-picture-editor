@@ -193,6 +193,7 @@ class ObservationRequest:
     trigger: Literal["observe_after", "receipt_warning", "tool_failure"] = "observe_after"
     budget_hint: dict[str, Any] = field(default_factory=dict)
     next_batch_prefix: str = "r2_"
+    authorization_note: str | None = None
     vision_max_edge: int = 768
 
 
@@ -296,12 +297,18 @@ def _build_observer_messages(
         f"{_render_tool_catalog(specs)}"
     )
 
+    step_id = request.completed_step.get("id")
     step_summary = {
-        "id": request.completed_step.get("id"),
+        "id": step_id,
         "tool": request.completed_step.get("tool"),
         "params": request.completed_step.get("params") or {},
         "observe_reason": request.completed_step.get("observe_reason"),
         "trigger": request.trigger,
+        "clean_rollback_ref": (
+            f"pre_step:{step_id}"
+            if step_id and (request.receipt or {}).get("canvas_mutated")
+            else None
+        ),
     }
     remaining_summary = [
         {
@@ -314,42 +321,45 @@ def _build_observer_messages(
         for s in request.remaining_steps
     ]
 
-    text_body = "\n\n".join(
-        [
-            _wrap_data("user_goal", request.goal),
-            _wrap_data("canvas_state", request.canvas_summary),
-            _wrap_data(
-                "completed_step_and_receipt",
-                json.dumps(
-                    {"step": step_summary, "receipt": request.receipt},
-                    ensure_ascii=False,
-                    indent=2,
-                ),
+    text_parts = [
+        _wrap_data("user_goal", request.goal),
+        _wrap_data("canvas_state", request.canvas_summary),
+        _wrap_data(
+            "completed_step_and_receipt",
+            json.dumps(
+                {"step": step_summary, "receipt": request.receipt},
+                ensure_ascii=False,
+                indent=2,
             ),
-            _wrap_data(
-                "remaining_steps",
-                json.dumps(remaining_summary, ensure_ascii=False, indent=2),
-            ),
-            _wrap_data(
-                "deliverables",
-                json.dumps(request.deliverables, ensure_ascii=False, indent=2),
-            ),
-            _wrap_data(
-                "acceptance",
-                json.dumps(request.acceptance, ensure_ascii=False, indent=2),
-            ),
-            _wrap_data(
-                "budget_state",
-                json.dumps(request.budget_hint, ensure_ascii=False, indent=2),
-            ),
-            _wrap_data(
-                "next_batch_prefix",
-                f"{request.next_batch_prefix}（如 {request.next_batch_prefix}1、"
-                f"{request.next_batch_prefix}2）",
-            ),
-            "请结合下方真实图片与回执核验当前步骤结果，并调用 `submit_observation_decision`。",
-        ]
+        ),
+        _wrap_data(
+            "remaining_steps",
+            json.dumps(remaining_summary, ensure_ascii=False, indent=2),
+        ),
+        _wrap_data(
+            "deliverables",
+            json.dumps(request.deliverables, ensure_ascii=False, indent=2),
+        ),
+        _wrap_data(
+            "acceptance",
+            json.dumps(request.acceptance, ensure_ascii=False, indent=2),
+        ),
+        _wrap_data(
+            "budget_state",
+            json.dumps(request.budget_hint, ensure_ascii=False, indent=2),
+        ),
+        _wrap_data(
+            "next_batch_prefix",
+            f"{request.next_batch_prefix}（如 {request.next_batch_prefix}1、"
+            f"{request.next_batch_prefix}2）",
+        ),
+    ]
+    if request.authorization_note:
+        text_parts.append(_wrap_data("authorization_update", request.authorization_note))
+    text_parts.append(
+        "请结合下方真实图片与回执核验当前步骤结果，并调用 `submit_observation_decision`。"
     )
+    text_body = "\n\n".join(text_parts)
 
     user_blocks: list[dict[str, Any]] = [{"type": "text", "text": text_body}]
     for label, raw_bytes in request.artifact_images:

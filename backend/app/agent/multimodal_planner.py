@@ -67,8 +67,6 @@ _ALWAYS_CANVAS_TOOLS = frozenset(
         "set_layer_visible",
         "split_layers",
         "promote_object_to_layer",
-        "erase_region",
-        "replace_region",
     }
 )
 # 支持 OpenAI 兼容多模态 image_url 的已知提供方；纯文本提供方显式报错绝不静默降级
@@ -376,13 +374,41 @@ def _verify_multimodal_capable(provider: str, model: str) -> None:
         )
 
 
+def resolve_multimodal_config(
+    *, provider: str | None = None, model: str | None = None
+) -> tuple[str, str]:
+    """解析多模态模型配置：优先独立 MULTIMODAL_*，其次显式多模态 PLANNER_*，禁止退化纯文本。"""
+    settings = get_settings()
+    chosen_provider = (provider or "").strip().lower()
+    chosen_model = (model or "").strip()
+
+    if not chosen_provider:
+        if settings.multimodal_provider:
+            chosen_provider = settings.multimodal_provider.strip().lower()
+        elif settings.multimodal_model and settings.openai_api_key:
+            chosen_provider = "openai"
+        else:
+            chosen_provider = settings.planner_provider.strip().lower()
+
+    if not chosen_model:
+        if settings.multimodal_model.strip():
+            chosen_model = settings.multimodal_model.strip()
+        elif chosen_provider == settings.planner_provider.strip().lower():
+            chosen_model = settings.planner_model.strip()
+        else:
+            raise MultimodalPlannerUnavailable(
+                "已指定多模态提供方但未配置 MULTIMODAL_MODEL，请在环境配置中显式指定多模态模型。"
+            )
+
+    _verify_multimodal_capable(chosen_provider, chosen_model)
+    return chosen_provider, chosen_model
+
+
 def _default_model_client(
     *, provider: str | None = None, model: str | None = None
 ) -> MultimodalChatCallable:
     settings = get_settings()
-    chosen_provider = (provider or settings.planner_provider).strip().lower()
-    chosen_model = (model or settings.planner_model).strip()
-    _verify_multimodal_capable(chosen_provider, chosen_model)
+    chosen_provider, chosen_model = resolve_multimodal_config(provider=provider, model=model)
 
     if chosen_provider == "openai":
         api_key = settings.openai_api_key
@@ -510,7 +536,7 @@ def _plan_can_mutate_canvas(
             return True
         if params.get("artifact_ref") not in (None, "canvas"):
             continue
-        if tool in {"remove_background", "adjust_image"}:
+        if tool in {"remove_background", "adjust_image", "erase_region", "replace_region"}:
             return True
         if tool in {"expand_canvas", "upscale_image"} and not layered:
             return True

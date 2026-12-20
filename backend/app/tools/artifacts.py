@@ -26,12 +26,13 @@ from app.services import assets
 from app.tools.context import UserActionRequired, flatten_session
 
 _STEP_REF_RE = re.compile(r"^step:(?P<step_id>[A-Za-z0-9_-]+)(?::(?P<index>\d+))?$")
+_PRE_STEP_REF_RE = re.compile(r"^pre_step:(?P<step_id>[A-Za-z0-9_-]+)$")
 _LEGACY_REPLAN_ID_RE = re.compile(r"^r\d+$")
 
 
 @dataclass(frozen=True)
 class ParsedArtifactRef:
-    kind: str  # "canvas" | "original" | "step"
+    kind: str  # "canvas" | "original" | "step" | "pre_step"
     raw: str
     step_id: str | None = None
     index: int | None = None
@@ -43,6 +44,8 @@ class ParsedArtifactRef:
         if self.kind == "original":
             return "original"
         assert self.step_id is not None
+        if self.kind == "pre_step":
+            return f"pre_step:{self.step_id}"
         if self.index is not None:
             return f"step:{self.step_id}:{self.index}"
         return f"step:{self.step_id}"
@@ -73,8 +76,14 @@ def parse_artifact_ref(value: str | None) -> ParsedArtifactRef:
         raw_index = match.group("index")
         index = int(raw_index) if raw_index is not None else None
         return ParsedArtifactRef(kind="step", raw=cleaned, step_id=step_id, index=index)
+    pre_match = _PRE_STEP_REF_RE.match(cleaned)
+    if pre_match:
+        return ParsedArtifactRef(
+            kind="pre_step", raw=cleaned, step_id=pre_match.group("step_id"), index=None
+        )
     raise ValueError(
-        f"不支持的 artifact_ref：{value}（第一版仅支持 canvas、original 或 step:<step_id>[:index]）"
+        f"不支持的 artifact_ref：{value}"
+        "（仅支持 canvas、original、step:<step_id>[:index] 或 pre_step:<step_id>）"
     )
 
 
@@ -133,6 +142,17 @@ async def resolve_source(
             data=data,
             asset_id=asset.id,
             source_tool="original",
+        )
+
+    if parsed.kind == "pre_step":
+        return await _resolve_pre_step_artifact(
+            session,
+            run,
+            record,
+            parsed,
+            assets_module=assets_module,
+            storage_module=storage_module,
+            require_kind=require_kind,
         )
 
     return await _resolve_step_artifact(
@@ -254,4 +274,83 @@ async def _resolve_step_artifact(
         asset_id=asset.id,
         source_tool=previous.tool,
         source_run_id=previous.id,
+    )
+
+
+async def _resolve_pre_step_artifact(
+    session: AsyncSession,
+    run: ToolRun,
+    record: EditSession | None,
+    parsed: ParsedArtifactRef,
+    *,
+    assets_module,
+    storage_module,
+    require_kind: AssetKind | None,
+) -> ResolvedArtifact:
+    """零信任解析某前序步骤执行前的干净图层/画布快照，用于修复已写回画布的损坏步骤。"""
+    plan = await session.scalar(
+        select(AgentRun.plan).where(
+            AgentRun.user_id == run.user_id,
+            AgentRun.session_id == run.session_id,
+            AgentRun.plan.contains([{"run_id": str(run.id)}]),
+        )
+    )
+    active = [step for step in (plan or []) if not step.get("superseded")]
+    current_idx = next(
+        (i for i, step in enumerate(active) if step.get("run_id") == str(run.id)),
+        -1,
+    )
+    if current_idx < 0:
+        raise UserActionRequired("没有可核实的当前计划上下文，无法读取步骤执行前快照。")
+
+    current_step = active[current_idx]
+    target_step_id = parsed.step_id
+    assert target_step_id is not None
+
+    by_id = {step["id"]: idx for idx, step in enumerate(active)}
+    if target_step_id not in by_id and target_step_id.isdigit() and f"s{target_step_id}" in by_id:
+        target_step_id = f"s{target_step_id}"
+
+    target_idx = by_id.get(target_step_id)
+    if target_idx is None or target_idx >= current_idx:
+        raise UserActionRequired(f"找不到已完成的前序步骤 {parsed.step_id}，无法读取执行前快照。")
+
+    target_step = active[target_idx]
+    ancestors = transitive_ancestors(active, current_step["id"])
+    if target_step["id"] not in ancestors:
+        raise UserActionRequired(
+            f"步骤 {target_step['id']} 不是当前步骤的依赖前驱，禁止读取其执行前快照。"
+        )
+    if target_step.get("status") != "succeeded":
+        raise UserActionRequired(f"前序步骤 {target_step['id']} 尚未完成，无法读取执行前快照。")
+
+    # 优先取该步骤执行前服务端记录的目标图层快照，其次画布当前图快照
+    raw_asset_id: str | None = None
+    pre_target_layer = target_step.get("pre_target_layer_id")
+    pre_layer_assets = target_step.get("pre_layer_asset_ids") or {}
+    if pre_target_layer and isinstance(pre_layer_assets, dict):
+        raw_asset_id = pre_layer_assets.get(str(pre_target_layer))
+    if not raw_asset_id:
+        raw_asset_id = target_step.get("pre_canvas_asset_id")
+    if not raw_asset_id and record is not None and target_step.get("pre_canvas_revision") == 1:
+        raw_asset_id = str(record.original_asset_id) if record.original_asset_id else None
+
+    if not raw_asset_id:
+        raise UserActionRequired(
+            f"前序步骤 {target_step['id']} 缺少可核实的执行前快照，请核对画布后重试。"
+        )
+
+    asset = await assets_module.get_for_user(session, run.user_id, uuid.UUID(str(raw_asset_id)))
+    if asset is None or asset.kind == AssetKind.MASK:
+        raise UserActionRequired("执行前快照素材不可用，请重新核对。")
+    if require_kind is not None and asset.kind != require_kind:
+        raise UserActionRequired("执行前快照素材类型不符，请重新核对。")
+
+    data = await storage_module.get(asset.storage_key)
+    return ResolvedArtifact(
+        ref=f"pre_step:{target_step['id']}",
+        is_canvas=False,
+        data=data,
+        asset_id=asset.id,
+        source_tool="pre_step_snapshot",
     )

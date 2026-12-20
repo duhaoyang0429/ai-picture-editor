@@ -1,11 +1,14 @@
-from pydantic import Field
+import io
+
+from PIL import Image
+from pydantic import Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.edits.mask import apply_masked
+from app.edits.mask import apply_masked, overlay_png, to_luma
 from app.edits.pixels import transparent_pixel_ratio
 from app.edits.split import EmptyCut, alpha_mask
 from app.layers import Layer, LayerDocument
-from app.models.asset import AssetKind
+from app.models.asset import AssetKind, AssetSource
 from app.models.tool_run import ToolRun
 from app.prompts import (
     IMAGE_ERASE_SCOPED,
@@ -15,8 +18,9 @@ from app.prompts import (
     IMAGE_REPLACE_REGION_WHOLE_OPAQUE,
 )
 from app.providers import EditRequest, get_image_provider
-from app.services import runs, selections
-from app.tools.base import HIDDEN_MASK, LayerRef, MaskRef, ToolSpec
+from app.services import assets, runs, selections
+from app.tools.artifacts import resolve_source
+from app.tools.base import HIDDEN_MASK, ArtifactRef, LayerRef, MaskRef, ToolSpec
 from app.tools.context import ToolError, UserActionRequired, document_of, require_session
 from app.tools.target import (
     layer_image,
@@ -28,12 +32,24 @@ from app.tools.target import (
 )
 
 
-class RegionIn(LayerRef, MaskRef):
+class RegionIn(LayerRef, MaskRef, ArtifactRef):
     prompt: str = Field(default="", max_length=500)
 
+    @model_validator(mode="after")
+    def _no_layer_with_external_ref(self) -> "RegionIn":
+        if self.layer_id and self.artifact_ref not in (None, "canvas"):
+            raise ValueError("使用非画布 artifact_ref 时不能同时指定 layer_id")
+        return self
 
-class ReplaceRegionIn(LayerRef, MaskRef):
+
+class ReplaceRegionIn(LayerRef, MaskRef, ArtifactRef):
     prompt: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _no_layer_with_external_ref(self) -> "ReplaceRegionIn":
+        if self.layer_id and self.artifact_ref not in (None, "canvas"):
+            raise ValueError("使用非画布 artifact_ref 时不能同时指定 layer_id")
+        return self
 
 
 def _target(document: LayerDocument, layer_id: str | None, mask: bytes | None) -> Layer:
@@ -85,10 +101,45 @@ def build_region_edit_request(
 async def _edit_region(
     session: AsyncSession, run: ToolRun, *, is_replace: bool, prompt: str
 ) -> dict:
-    """按「图层 × 选区」改一层：有选区只改选区内，没选区改整层。"""
+    """按「图层 × 选区」改一层，或基于非画布 artifact_ref（如 original / pre_step:s1）干净重编。"""
     record = await require_session(session, run)
     if run.params.get("revision") not in (None, record.revision):
         raise UserActionRequired("选区已过期，请重新选择")
+
+    artifact_ref = run.params.get("artifact_ref")
+    if artifact_ref and artifact_ref != "canvas":
+        await runs.report(session, run, 20, "读取指定来源")
+        resolved = await resolve_source(session, run, record, artifact_ref=artifact_ref)
+        source = resolved.data
+        mask = await selection_mask(session, record, run.params.get("mask_asset_id"))
+        if mask is not None:
+            with Image.open(io.BytesIO(source)) as src_img:
+                src_size = src_img.size
+            luma = to_luma(mask, src_size)
+            if luma.getbbox() is None:
+                raise ToolError("选区没有覆盖到目标来源图像")
+            local_mask = overlay_png(luma)
+        else:
+            local_mask = alpha_mask(source)
+        await runs.report(session, run, 40, "局部生成")
+        request = build_region_edit_request(
+            source,
+            is_replace=is_replace,
+            prompt=prompt,
+            has_selection_mask=mask is not None,
+        )
+        edited = (
+            await get_image_provider().edit(
+                request,
+                on_progress=lambda progress, stage: runs.report(session, run, progress, stage),
+            )
+        )[0]
+        await runs.report(session, run, 85, "合并结果")
+        output = apply_masked(source, edited, local_mask)
+        asset = await assets.create_from_bytes(
+            session, run.user_id, output, AssetKind.GENERATED, AssetSource.TOOL
+        )
+        return {"asset_ids": [str(asset.id)]}
 
     document = document_of(record)
     mask = await selection_mask(session, record, run.params.get("mask_asset_id"))

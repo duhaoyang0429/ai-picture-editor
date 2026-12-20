@@ -15,6 +15,13 @@ async def run_tool(_: dict, run_id: uuid.UUID) -> None:
 
 
 async def recover_goal_turn(_: dict, turn_id: uuid.UUID) -> bool:
-    """显式恢复租约过期或崩溃中断的 Phase 2.2 observing 检查点。"""
+    """显式或延时触发恢复租约过期、回调丢失或崩溃滞留的 Phase 2.2 目标驱动轮次。"""
     async with SessionFactory() as session:
-        return await goal_agent.recover_stale_observation(session, turn_id)
+        return await goal_agent.recover_goal_turn_state(session, turn_id)
+
+
+async def scan_stale_goal_turns(_: dict) -> int:
+    """ARQ 定时扫描任务：每 30 秒检查并恢复崩溃滞留的 Phase 2.2 目标驱动轮次。"""
+    async with SessionFactory() as session:
+        recovered = await goal_agent.scan_stale_goal_turns(session)
+        return len(recovered)

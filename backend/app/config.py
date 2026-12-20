@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     planner_model: str = "qwen-plus"
+    # Phase 2 多模态决策模型独立配置（规划 / 中途观察 / 最终验收共用），保留旧 planner 配置不变
+    multimodal_provider: Literal["openai", "dashscope"] | None = None
+    multimodal_model: str = ""
     # auto：有 rembg 用 rembg，否则四角抠图；测试强制 corner 以免下载模型
     matting_provider: str = "auto"
     # auto：有 rapidocr 则识别文字层；none 跳过；测试强制 none

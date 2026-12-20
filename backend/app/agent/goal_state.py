@@ -152,7 +152,10 @@ class ObservationCheckpoint(BaseModel):
 class PendingReconfirm(BaseModel):
     kind: ReconfirmKind
     reason: str
+    reconfirm_mode: Literal["resume", "apply_proposed_steps", "replan_after_auth"] = "resume"
     step_id: str | None = None
+    source_run_id: str | None = None
+    source_trigger: Literal["observe_after", "receipt_warning", "tool_failure"] | None = None
     canvas_key_at_pause: str | None = None
     proposed_extra_tool_calls: int = Field(default=0, ge=0)
     proposed_extra_image_calls: int = Field(default=0, ge=0)
@@ -187,6 +190,7 @@ class GoalState(BaseModel):
     observations: list[dict[str, Any]] = Field(default_factory=list)
     selection_snapshot: SelectionSnapshot | None = None
     scope: dict[str, Any] | None = None
+    last_progress_at: str | None = None
 
 
 def initial_goal_state(
@@ -286,6 +290,7 @@ def initial_goal_state(
         budget=budget,
         selection_snapshot=selection_snapshot,
         scope=scope_dict,
+        last_progress_at=utcnow_iso(),
     )
 
 

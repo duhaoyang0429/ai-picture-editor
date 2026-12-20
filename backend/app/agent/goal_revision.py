@@ -88,6 +88,7 @@ def _normalize_step_ref(
     next_version: int,
     allow_canvas: bool,
     allow_original: bool,
+    allow_pre_step: bool = False,
 ) -> tuple[str | None, str | None, dict[str, Any] | None, int | None]:
     """解析并规范化引用，返回 (canonical_ref, error, target_step, resolved_index)。"""
     try:
@@ -104,6 +105,20 @@ def _normalize_step_ref(
         if not allow_canvas:
             return None, "当前有效计划未修改画布，不允许以 canvas 作为最终交付物。", None, None
         return "canvas", None, None, None
+
+    if parsed.kind == "pre_step":
+        if not allow_pre_step:
+            return None, "不能以执行前快照 pre_step 作为最终交付物。", None, None
+        assert parsed.step_id is not None
+        target_id = _resolve_batch_step_id(
+            parsed.step_id,
+            succeeded_by_id=succeeded_by_id,
+            new_by_id={},
+            next_version=next_version,
+        )
+        if target_id is None or target_id not in succeeded_by_id:
+            return None, f"找不到已完成步骤 {parsed.step_id} 的执行前快照。", None, None
+        return f"pre_step:{target_id}", None, succeeded_by_id[target_id], None
 
     assert parsed.step_id is not None
     target_id = _resolve_batch_step_id(
@@ -154,6 +169,9 @@ def validate_and_build_revision(
     document: LayerDocument,
     goal: str,
     allowed_tools: Sequence[str] | None = None,
+    completed_step_id: str | None = None,
+    completed_step_receipt: dict[str, Any] | None = None,
+    trigger: str | None = None,
 ) -> RevisionOutcome:
     """校验多批次动态修订方案、构建显式跨批次 depends_on、完成交付物重映射与防漂移核查。"""
     raw_new_steps = list(obs_result.revised_steps or [])
@@ -185,6 +203,13 @@ def validate_and_build_revision(
     new_by_id: dict[str, dict[str, Any]] = {}
     dynamic_layers = False
     last_idx = len(raw_new_steps) - 1
+
+    corrupted_canvas_step = (
+        completed_step_id
+        if trigger == "receipt_warning"
+        and bool((completed_step_receipt or {}).get("canvas_mutated"))
+        else None
+    )
 
     for idx, raw_step in enumerate(raw_new_steps):
         tool_name = str(raw_step.get("tool") or "")
@@ -235,6 +260,7 @@ def validate_and_build_revision(
                 next_version=next_version,
                 allow_canvas=True,
                 allow_original=True,
+                allow_pre_step=True,
             )
             if err is not None or canonical_ref is None:
                 return RevisionOutcome(
@@ -244,6 +270,20 @@ def validate_and_build_revision(
             params["artifact_ref"] = canonical_ref
             if target_step is not None and target_step["id"] not in deps:
                 deps.append(target_step["id"])
+
+        # 若上一步触发了回执告警且已写回画布，严禁修复首步在已损坏画布或损坏产物上叠加修改
+        if corrupted_canvas_step is not None and idx == 0:
+            eff_ref = params.get("artifact_ref") or "canvas"
+            if eff_ref == "canvas" or eff_ref == f"step:{corrupted_canvas_step}":
+                return RevisionOutcome(
+                    status="rejected_drift",
+                    reason=(
+                        f"步骤 {corrupted_canvas_step} 触发回执告警且已写回画布，"
+                        "当前画布已包含损坏结果；修复步骤必须显式使用 "
+                        f"artifact_ref='pre_step:{corrupted_canvas_step}' 或 'original' "
+                        "基于未损坏快照重新编辑。"
+                    ),
+                )
 
         is_last = idx == last_idx
         observe_after = False if is_last else bool(raw_step.get("observe_after"))
