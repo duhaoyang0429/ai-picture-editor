@@ -16,9 +16,16 @@ from app.agent.multimodal_planner import (
     MultimodalPlanResult,
     plan_multimodal,
 )
+from app.agent.multimodal_verifier import (
+    DeliverableImageInput,
+    VerificationRequest,
+    VerificationResult,
+    verify_multimodal,
+)
 
 __all__ = [
     "AcceptanceCriterion",
+    "DeliverableImageInput",
     "DeliverableSpec",
     "ExecutionScopePreview",
     "GoalState",
@@ -29,10 +36,13 @@ __all__ = [
     "ObservationResult",
     "PlannerUnavailable",
     "RevisionOutcome",
+    "VerificationRequest",
+    "VerificationResult",
     "load_goal_state",
     "observe_multimodal",
     "plan_multimodal",
     "revise",
     "run",
     "validate_and_build_revision",
+    "verify_multimodal",
 ]
