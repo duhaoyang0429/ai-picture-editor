@@ -26,14 +26,14 @@ from app.agent.multimodal_planner import (
 from app.agent.multimodal_planner import (
     plan_multimodal as _real_plan_multimodal,
 )
+from app.agent.multimodal_verifier import verify_multimodal as _real_verify_multimodal
 from app.db import SessionFactory
 from app.models import AgentRun, ToolRun
 from app.models.tool_run import RunStatus
 from app.providers import get_image_provider
-from app.services import goal_agent
+from app.services import goal_agent, goal_verify
 from app.tasks.tools import recover_goal_turn, run_tool
 from tests import test_agent
-from tests.canvas import scene
 from tests.test_sessions import open_session
 
 signed_in = test_agent.signed_in
@@ -43,6 +43,31 @@ def _png_bytes(size: tuple[int, int], color: tuple[int, int, int, int]) -> bytes
     buf = io.BytesIO()
     Image.new("RGBA", size, color).save(buf, format="PNG")
     return buf.getvalue()
+
+
+async def _pass_verify_client(messages, tools, tool_choice):
+    return MultimodalModelResponse(
+        tool_calls=[
+            {
+                "id": "call_ver_ok",
+                "name": "submit_verification_verdict",
+                "args": {
+                    "verdict": "pass",
+                    "summary": "全部交付物终验通过。",
+                    "goal_direct_assessment": "符合用户原始目标。",
+                    "criteria_results": [
+                        {"criterion_id": "c1", "status": "pass", "evidence": "核验通过"}
+                    ],
+                    "deliverable_assessments": [
+                        {"deliverable_id": "d1", "status": "pass", "evidence": "成品正常"}
+                    ],
+                },
+            }
+        ],
+        prompt_tokens=1500,
+        completion_tokens=150,
+        total_tokens=1650,
+    )
 
 
 async def _run_queued_steps(session_id: str, signed_in) -> dict:
@@ -109,6 +134,11 @@ async def test_phase22a_single_step_confirm_and_canvas_drift_fullstack(signed_in
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
     monkeypatch.setattr(
+        goal_verify,
+        "verify_multimodal",
+        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
+    )
+    monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",
         lambda req, **kw: __import__(
@@ -116,7 +146,9 @@ async def test_phase22a_single_step_confirm_and_canvas_drift_fullstack(signed_in
         ).plan_multimodal(req, model_client=fake_planner_client),
     )
 
-    session = await open_session(signed_in, image=scene())
+    session = await open_session(
+        signed_in, image=_png_bytes((600, 600), (240, 235, 225, 255))
+    )
     sid = session["id"]
     url = f"/api/sessions/{sid}"
 
@@ -252,6 +284,11 @@ async def test_phase22bc_multibatch_revision_and_concurrent_cancel_fullstack(
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
     monkeypatch.setattr(
+        goal_verify,
+        "verify_multimodal",
+        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
+    )
+    monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",
         lambda req, **kw: _real_plan_multimodal(req, model_client=fake_plan_client),
@@ -262,7 +299,9 @@ async def test_phase22bc_multibatch_revision_and_concurrent_cancel_fullstack(
         lambda req, **kw: _real_observe_multimodal(req, model_client=fake_obs_client),
     )
 
-    session = await open_session(signed_in, image=scene())
+    session = await open_session(
+        signed_in, image=_png_bytes((600, 600), (240, 235, 225, 255))
+    )
     sid = session["id"]
     url = f"/api/sessions/{sid}"
 
@@ -379,7 +418,9 @@ async def test_phase22b_real_db_concurrent_cancel_during_observing(signed_in, mo
         lambda req, **kw: _real_observe_multimodal(req, model_client=slow_obs_client),
     )
 
-    session = await open_session(signed_in, image=scene())
+    session = await open_session(
+        signed_in, image=_png_bytes((600, 600), (240, 235, 225, 255))
+    )
     sid = session["id"]
     url = f"/api/sessions/{sid}"
 
@@ -529,6 +570,11 @@ async def test_phase22_fullstack_canvas_corrupted_case2_reconfirm_replan_uses_pr
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
     monkeypatch.setattr(
+        goal_verify,
+        "verify_multimodal",
+        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
+    )
+    monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",
         lambda req, **kw: _real_plan_multimodal(req, model_client=fake_plan_client),
@@ -539,7 +585,9 @@ async def test_phase22_fullstack_canvas_corrupted_case2_reconfirm_replan_uses_pr
         lambda req, **kw: _real_observe_multimodal(req, model_client=fake_obs_client),
     )
 
-    session = await open_session(signed_in, image=scene())
+    session = await open_session(
+        signed_in, image=_png_bytes((600, 600), (240, 235, 225, 255))
+    )
     sid = session["id"]
     url = f"/api/sessions/{sid}"
 

@@ -79,14 +79,16 @@ class TurnOut(BaseModel):
     created_at: datetime
     steps: list[PlanStepOut] = []
     revision_card: RevisionDiffOut | None = None
-    # Phase 2.2 向后兼容可选字段：旧轮次（goal_state is None）全部保持 None
+    # Phase 2.2 / 2.3 向后兼容可选字段：旧轮次（goal_state is None）全部保持 None
     goal_phase: str | None = None
+    goal_achieved: bool | None = None
     plan_version: int | None = None
     deliverables: list[dict[str, Any]] | None = None
     acceptance: list[dict[str, Any]] | None = None
     scope: dict[str, Any] | None = None
     budget: dict[str, Any] | None = None
     pending_reconfirm: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
 
     @classmethod
     def of(cls, turn: AgentRun) -> "TurnOut":
@@ -107,6 +109,7 @@ class TurnOut(BaseModel):
             steps=[PlanStepOut.of(step) for step in active_steps],
             revision_card=RevisionDiffOut.model_validate(raw_diff) if raw_diff else None,
             goal_phase=goal_state.phase if goal_state is not None else None,
+            goal_achieved=goal_state.goal_achieved if goal_state is not None else None,
             plan_version=goal_state.plan_version if goal_state is not None else None,
             deliverables=(
                 [d.model_dump(mode="json") for d in goal_state.deliverables]
@@ -123,6 +126,11 @@ class TurnOut(BaseModel):
             pending_reconfirm=(
                 goal_state.pending_reconfirm.model_dump(mode="json")
                 if goal_state and goal_state.pending_reconfirm is not None
+                else None
+            ),
+            verification=(
+                goal_state.verification.model_dump(mode="json")
+                if goal_state is not None and goal_state.verification.rounds_completed > 0
                 else None
             ),
         )

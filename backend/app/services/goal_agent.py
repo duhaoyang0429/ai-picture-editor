@@ -72,7 +72,7 @@ from app.models import AgentRun, EditSession, ToolRun
 from app.models.asset import AssetKind
 from app.models.tool_run import RunStatus
 from app.queue import enqueue_delayed
-from app.services import assets, runs, selections, sessions, tools
+from app.services import assets, goal_verify, runs, selections, sessions, tools
 from app.tools import spec_of
 from app.tools.artifacts import parse_artifact_ref
 from app.tools.context import FailureKind, flatten_session
@@ -502,6 +502,7 @@ async def confirm_goal_turn(
     extra_revisions: int = 0,
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
+    verifier_client: MultimodalChatCallable | None = None,
 ) -> AgentRun:
     """确认首次方案或二次核对卡：区分已有修订计划应用与授权后补规划（replan_after_auth）。"""
     from app.services.agent import CannotConfirm
@@ -558,6 +559,7 @@ async def confirm_goal_turn(
     replan_after_auth_target: tuple[
         str | None, str | None, Literal["observe_after", "receipt_warning", "tool_failure"]
     ] | None = None
+    verify_replan_round: int | None = None
 
     if state.phase == "awaiting_reconfirm" and pending is not None:
         req_tools = max(extra_tool_calls, pending.proposed_extra_tool_calls)
@@ -588,19 +590,32 @@ async def confirm_goal_turn(
             if pending.ref_remap:
                 state.ref_remap.update(pending.ref_remap)
             state.budget.used_revisions += 1
+            if pending.from_verification:
+                state.verification.repair_rounds_used += 1
+                state.goal_achieved = None
         elif pending.reconfirm_mode == "replan_after_auth":
-            if pending.step_id and pending.source_run_id:
+            if pending.from_verification:
+                verify_replan_round = max(1, pending.verification_round or 1)
                 state.pending_post_auth_replan = PendingPostAuthReplan(
-                    step_id=pending.step_id,
-                    source_run_id=pending.source_run_id,
-                    trigger=pending.source_trigger or "receipt_warning",
+                    kind="verify",
+                    trigger="final_verify",
+                    verification_round=verify_replan_round,
                     created_at=utcnow_iso(now),
                 )
-            replan_after_auth_target = (
-                pending.step_id,
-                pending.source_run_id,
-                pending.source_trigger or "receipt_warning",
-            )
+            else:
+                if pending.step_id and pending.source_run_id:
+                    state.pending_post_auth_replan = PendingPostAuthReplan(
+                        kind="observe",
+                        step_id=pending.step_id,
+                        source_run_id=pending.source_run_id,
+                        trigger=pending.source_trigger or "receipt_warning",
+                        created_at=utcnow_iso(now),
+                    )
+                replan_after_auth_target = (
+                    pending.step_id,
+                    pending.source_run_id,
+                    pending.source_trigger or "receipt_warning",
+                )
         state.pending_reconfirm = None
     elif extra_tool_calls > 0 or extra_image_calls > 0 or extra_revisions > 0:
         grant_extra_budget(
@@ -631,6 +646,63 @@ async def confirm_goal_turn(
     start_execution_clock(state, now=now)
     turn.status = RunStatus.RUNNING
     turn.error = None
+    # 若此前终验 reconfirm 尚未生成修复步骤：同事务原子进入 verifying 补规划检查点
+    if verify_replan_round is not None:
+        prep_status, ver_ctx = goal_verify.prepare_verification_checkpoint_in_tx(
+            turn,
+            steps,
+            state,
+            verification_round=verify_replan_round,
+            attempt=1,
+            obs_lease_ttl_seconds=_DEFAULT_OBS_LEASE_TTL_SECONDS,
+            post_auth_replan=True,
+            now=now,
+        )
+        if prep_status != "proceed":
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+        acquired = await _acquire_obs_lease(
+            turn.id,
+            ver_ctx["checkpoint_token"],
+            ver_ctx["obs_lease_ttl_seconds"],
+            force=True,
+        )
+        if not acquired:
+            settle_reservation(state, ver_ctx["vlm_res_id"], consumed=False)
+            state.phase = "running"
+            state.checkpoint = None
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+        _save_turn(turn, steps, state, bump_version=True, now=now)
+        await session.commit()
+        await _schedule_delayed_recovery(
+            turn.id,
+            checkpoint_token=ver_ctx["checkpoint_token"],
+            delay_seconds=ver_ctx["obs_lease_ttl_seconds"] + 5,
+        )
+        should_continue = await goal_verify.execute_verification_phase2_and_3(
+            session,
+            turn.id,
+            ver_ctx=ver_ctx,
+            post_auth_replan=True,
+            now=now,
+            verifier_client=verifier_client,
+        )
+        refreshed = await session.get(AgentRun, turn.id, populate_existing=True)
+        if not should_continue or refreshed is None:
+            return refreshed or turn
+        return await advance_goal_turn(
+            session,
+            refreshed,
+            now=now,
+            observer_client=observer_client,
+            verifier_client=verifier_client,
+        )
+
     # 若此前 reconfirm 尚未生成修订计划：在同一事务内持久化待补规划意图并原子写入 observing 检查点
     if replan_after_auth_target is not None:
         src_step_id, src_run_id, src_trigger = replan_after_auth_target
@@ -710,12 +782,22 @@ async def confirm_goal_turn(
         if not should_continue or refreshed is None:
             return refreshed or turn
         return await advance_goal_turn(
-            session, refreshed, now=now, observer_client=observer_client
+            session,
+            refreshed,
+            now=now,
+            observer_client=observer_client,
+            verifier_client=verifier_client,
         )
 
     _save_turn(turn, steps, state, now=now)
     await session.commit()
-    return await advance_goal_turn(session, turn, now=now, observer_client=observer_client)
+    return await advance_goal_turn(
+        session,
+        turn,
+        now=now,
+        observer_client=observer_client,
+        verifier_client=verifier_client,
+    )
 
 
 async def cancel_goal_turn(
@@ -741,6 +823,7 @@ async def cancel_goal_turn(
         "awaiting_confirm",
         "awaiting_reconfirm",
         "observing",
+        "verifying",
     }
     has_cancel_effect = was_observing_or_waiting or any(
         not step.get("superseded")
@@ -758,6 +841,7 @@ async def cancel_goal_turn(
     state.pending_post_auth_replan = None
     state.pending_reconfirm = None
     state.phase = "canceled"
+    state.goal_achieved = False
 
     has_inflight_running = any(
         not step.get("superseded") and step["status"] == plan_mod.RUNNING for step in steps
@@ -779,6 +863,7 @@ async def advance_goal_turn(
     *,
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
+    verifier_client: MultimodalChatCallable | None = None,
 ) -> AgentRun:
     """推进目标驱动轮次的下一步执行：核查超时、画布漂移、执行前快照与原子预算预占。"""
     turn_id = turn.id
@@ -810,9 +895,25 @@ async def advance_goal_turn(
             await session.refresh(turn)
             return turn
 
-        # 1.5) 若存在待补规划意图，禁止直接推进或误标 completed，转交补规划观察
+        # 1.5) 若存在待补规划意图，禁止直接推进或误标 completed，转交补规划观察或终验
         if state.pending_post_auth_replan is not None:
             pending_replan = state.pending_post_auth_replan
+            if pending_replan.kind == "verify":
+                await session.commit()
+                should_cont = await goal_verify.enter_and_run_verification(
+                    session,
+                    turn_id,
+                    verification_round=pending_replan.verification_round,
+                    attempt=1,
+                    force_acquire_lease=True,
+                    post_auth_replan=True,
+                    now=now,
+                    verifier_client=verifier_client,
+                )
+                if not should_cont:
+                    refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+                    return refreshed or turn
+                continue
             src_step = next(
                 (
                     s
@@ -865,6 +966,63 @@ async def advance_goal_turn(
                 await session.refresh(turn)
                 return turn
             settled = RunStatus(plan_mod.settle(steps))
+            # 全部活跃步骤成功后进入三阶段无锁最终验收（同事务原子写入 verifying 检查点）
+            if (
+                settled is RunStatus.SUCCEEDED
+                and state.enable_final_verification
+                and state.verification.rounds_completed
+                < (1 + state.verification.repair_rounds_used)
+            ):
+                round_num = state.verification.rounds_completed + 1
+                prep_status, ver_ctx = goal_verify.prepare_verification_checkpoint_in_tx(
+                    turn,
+                    steps,
+                    state,
+                    verification_round=round_num,
+                    attempt=1,
+                    obs_lease_ttl_seconds=_DEFAULT_OBS_LEASE_TTL_SECONDS,
+                    post_auth_replan=False,
+                    now=now,
+                )
+                if prep_status != "proceed":
+                    _save_turn(turn, steps, state, now=now)
+                    await session.commit()
+                    await session.refresh(turn)
+                    return turn
+                acquired = await _acquire_obs_lease(
+                    turn_id,
+                    ver_ctx["checkpoint_token"],
+                    ver_ctx["obs_lease_ttl_seconds"],
+                    force=False,
+                )
+                if not acquired:
+                    settle_reservation(state, ver_ctx["vlm_res_id"], consumed=False)
+                    state.phase = "running"
+                    state.checkpoint = None
+                    _save_turn(turn, steps, state, now=now)
+                    await session.commit()
+                    await session.refresh(turn)
+                    return turn
+                _save_turn(turn, steps, state, bump_version=True, now=now)
+                await session.commit()
+                await _schedule_delayed_recovery(
+                    turn_id,
+                    checkpoint_token=ver_ctx["checkpoint_token"],
+                    delay_seconds=ver_ctx["obs_lease_ttl_seconds"] + 5,
+                )
+                should_continue = await goal_verify.execute_verification_phase2_and_3(
+                    session,
+                    turn_id,
+                    ver_ctx=ver_ctx,
+                    post_auth_replan=False,
+                    now=now,
+                    verifier_client=verifier_client,
+                )
+                if should_continue:
+                    continue
+                refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+                return refreshed or turn
+
             pause_execution_clock(state, now=now)
             release_all_pending_reservations(state)
             state.phase = (
@@ -872,6 +1030,8 @@ async def advance_goal_turn(
                 if settled is RunStatus.SUCCEEDED
                 else ("canceled" if settled is RunStatus.CANCELED else "failed")
             )
+            if settled is not RunStatus.SUCCEEDED:
+                state.goal_achieved = False
             turn.status = settled
             _save_turn(turn, steps, state, now=now)
             await session.commit()
@@ -996,6 +1156,7 @@ async def continue_goal_plan(
     failure_kind: FailureKind | None = None,
     now: datetime | None = None,
     observer_client: MultimodalChatCallable | None = None,
+    verifier_client: MultimodalChatCallable | None = None,
 ) -> None:
     """异步 worker 完成步骤后的回调入口（幂等防重复回调）。"""
     turn_id = turn.id
@@ -1011,7 +1172,13 @@ async def continue_goal_plan(
     if should_continue:
         refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
         if refreshed is not None:
-            await advance_goal_turn(session, refreshed, now=now, observer_client=observer_client)
+            await advance_goal_turn(
+                session,
+                refreshed,
+                now=now,
+                observer_client=observer_client,
+                verifier_client=verifier_client,
+            )
 
 
 def _prepare_observation_checkpoint_in_tx(
@@ -1820,6 +1987,7 @@ async def recover_goal_turn_state(
     grace_seconds: int = _DEFAULT_RUNNING_STALE_GRACE_SECONDS,
     max_attempts: int = _MAX_OBS_RECOVERY_ATTEMPTS,
     observer_client: MultimodalChatCallable | None = None,
+    verifier_client: MultimodalChatCallable | None = None,
 ) -> bool:
     """统一自动恢复入口：覆盖 observing 租约过期、ToolRun 已终态回调丢失与 running 滞留推进。"""
     locked = await _lock_turn(session, turn_id)
@@ -1836,6 +2004,78 @@ async def recover_goal_turn_state(
     if current_dt.tzinfo is None:
         current_dt = current_dt.replace(tzinfo=UTC)
     steps = _copy_steps(locked.plan)
+
+    # 场景 A0：verifying 节点租约过期或 worker 中断
+    if state.phase == "verifying" and state.checkpoint is not None:
+        checkpoint = state.checkpoint
+        expires_at = parse_iso(checkpoint.lease_expires_at)
+        lease_held = await _is_obs_lease_held(turn_id, checkpoint.token)
+        if lease_held and expires_at is not None and current_dt < expires_at:
+            await session.commit()
+            return False
+
+        settle_reservation(state, f"verify:{checkpoint.token}", consumed=False)
+        old_token = checkpoint.token
+        next_attempt = checkpoint.attempts + 1
+        post_auth = checkpoint.post_auth_replan
+        round_num = max(
+            1, checkpoint.verification_round or (state.verification.rounds_completed + 1)
+        )
+
+        if checkpoint.attempts >= max_attempts:
+            pause_execution_clock(state, now=current_dt)
+            release_all_pending_reservations(state)
+            state.checkpoint = None
+            state.pending_post_auth_replan = None
+            state.phase = "needs_human_review"
+            state.goal_achieved = False
+            state.verification.latest_verdict = "uncertain"
+            state.verification.goal_achieved = False
+            state.verification.summary = (
+                "最终多模态验收多次超时未完成，已转为人工复核（未计入目标达成）。"
+            )
+            state.verification.uncertain_points.append(state.verification.summary)
+            locked.status = RunStatus.SUCCEEDED
+            locked.reply = state.verification.summary
+            _save_turn(locked, steps, state, now=current_dt)
+            await session.commit()
+            await _release_obs_lease(turn_id, old_token)
+            return True
+
+        state.checkpoint = None
+        state.phase = "running"
+        if post_auth:
+            state.pending_post_auth_replan = PendingPostAuthReplan(
+                kind="verify",
+                trigger="final_verify",
+                verification_round=round_num,
+                created_at=utcnow_iso(current_dt),
+            )
+        _save_turn(locked, steps, state, now=current_dt)
+        await session.commit()
+        await _release_obs_lease(turn_id, old_token)
+
+        should_continue = await goal_verify.enter_and_run_verification(
+            session,
+            turn_id,
+            verification_round=round_num,
+            attempt=next_attempt,
+            force_acquire_lease=True,
+            post_auth_replan=post_auth,
+            now=current_dt,
+            verifier_client=verifier_client,
+        )
+        if should_continue:
+            refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+            if refreshed is not None:
+                await advance_goal_turn(
+                    session,
+                    refreshed,
+                    now=current_dt,
+                    observer_client=observer_client,
+                    verifier_client=verifier_client,
+                )
+        return True
 
     # 场景 A：observing 节点租约过期或 worker 中断
     if state.phase == "observing" and state.checkpoint is not None:
@@ -1916,6 +2156,29 @@ async def recover_goal_turn_state(
     if state.phase == "running":
         if state.pending_post_auth_replan is not None:
             pending_replan = state.pending_post_auth_replan
+            if pending_replan.kind == "verify":
+                await session.commit()
+                should_continue = await goal_verify.enter_and_run_verification(
+                    session,
+                    turn_id,
+                    verification_round=pending_replan.verification_round,
+                    attempt=1,
+                    force_acquire_lease=True,
+                    post_auth_replan=True,
+                    now=current_dt,
+                    verifier_client=verifier_client,
+                )
+                if should_continue:
+                    refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+                    if refreshed is not None:
+                        await advance_goal_turn(
+                            session,
+                            refreshed,
+                            now=current_dt,
+                            observer_client=observer_client,
+                            verifier_client=verifier_client,
+                        )
+                return True
             src_step = next(
                 (
                     s

@@ -198,6 +198,13 @@ def reserve_vlm_call(
     return BudgetDecision(allowed=True)
 
 
+def can_guarantee_reverification_vlm(state: GoalState) -> bool:
+    """修复启动前校验系统硬 VLM 额度是否足以支撑修复后的第 2 轮复验。"""
+    budget = state.budget
+    remaining = budget.system_hard_vlm_calls - (budget.spent_vlm_calls + budget.reserved_vlm_calls)
+    return remaining >= 1
+
+
 def settle_reservation(
     state: GoalState,
     reservation_id: str,

@@ -21,13 +21,15 @@ from app.agent.multimodal_planner import (
     ExecutionScopePreview,
 )
 
-GOAL_STATE_SCHEMA_VERSION = "1.0"
+GOAL_STATE_SCHEMA_VERSION = "1.1"
 
 GoalPhase = Literal[
     "awaiting_confirm",
     "running",
     "observing",
+    "verifying",
     "awaiting_reconfirm",
+    "needs_human_review",
     "completed",
     "failed",
     "canceled",
@@ -37,9 +39,11 @@ ReconfirmKind = Literal[
     "canvas_changed",
     "budget_exceeded",
     "observer_reconfirm",
+    "verification_reconfirm",
     "selection_incompatible",
     "goal_change",
     "observation_recovery_exhausted",
+    "verification_recovery_exhausted",
 ]
 
 
@@ -115,7 +119,7 @@ class BudgetState(BaseModel):
     # 系统硬上限：即便用户再次授权也不可突破，防止失控循环
     system_hard_tool_calls: int = Field(default=12, ge=1)
     system_hard_image_calls: int = Field(default=6, ge=1)
-    system_hard_vlm_calls: int = Field(default=6, ge=2)
+    system_hard_vlm_calls: int = Field(default=7, ge=2)
     system_hard_revisions: int = Field(default=2, ge=0)
     reserved_final_verify_vlm_calls: int = Field(default=1, ge=1)
     system_execution_timeout_seconds: float = Field(default=300.0, gt=0)
@@ -139,22 +143,47 @@ class BudgetState(BaseModel):
 
 class ObservationCheckpoint(BaseModel):
     token: str = Field(min_length=8)
-    step_id: str
-    run_id: str
+    kind: Literal["observe", "verify"] = "observe"
+    step_id: str = ""
+    run_id: str = ""
     plan_version: int = Field(ge=1)
     state_version: int = Field(ge=1)
-    trigger: Literal["observe_after", "receipt_warning", "tool_failure"]
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure", "final_verify"]
     post_auth_replan: bool = False
+    verification_round: int = Field(default=0, ge=0)
     started_at: str
     lease_expires_at: str
     attempts: int = Field(default=1, ge=1)
 
 
 class PendingPostAuthReplan(BaseModel):
-    step_id: str
-    source_run_id: str
-    trigger: Literal["observe_after", "receipt_warning", "tool_failure"] = "receipt_warning"
+    kind: Literal["observe", "verify"] = "observe"
+    step_id: str = ""
+    source_run_id: str = ""
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure", "final_verify"] = (
+        "receipt_warning"
+    )
+    verification_round: int = Field(default=1, ge=1)
     created_at: str
+
+
+class VerificationState(BaseModel):
+    rounds_completed: int = Field(default=0, ge=0)
+    repair_rounds_used: int = Field(default=0, ge=0)
+    max_repair_rounds: int = Field(default=1, ge=0)
+    latest_verdict: Literal["pass", "repair", "reconfirm", "uncertain"] | None = None
+    goal_achieved: bool | None = None
+    summary: str = ""
+    goal_direct_assessment: str = ""
+    criteria_results: list[dict[str, Any]] = Field(default_factory=list)
+    deliverable_assessments: list[dict[str, Any]] = Field(default_factory=list)
+    deterministic_checks: list[dict[str, Any]] = Field(default_factory=list)
+    ocr_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    uncertain_points: list[str] = Field(default_factory=list)
+    guardrail_notes: list[str] = Field(default_factory=list)
+    initial_deliverables_snapshot: list[dict[str, Any]] = Field(default_factory=list)
+    repaired_deliverables_snapshot: list[dict[str, Any]] = Field(default_factory=list)
+    history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PendingReconfirm(BaseModel):
@@ -163,7 +192,11 @@ class PendingReconfirm(BaseModel):
     reconfirm_mode: Literal["resume", "apply_proposed_steps", "replan_after_auth"] = "resume"
     step_id: str | None = None
     source_run_id: str | None = None
-    source_trigger: Literal["observe_after", "receipt_warning", "tool_failure"] | None = None
+    source_trigger: (
+        Literal["observe_after", "receipt_warning", "tool_failure", "final_verify"] | None
+    ) = None
+    from_verification: bool = False
+    verification_round: int = Field(default=0, ge=0)
     canvas_key_at_pause: str | None = None
     proposed_extra_tool_calls: int = Field(default=0, ge=0)
     proposed_extra_image_calls: int = Field(default=0, ge=0)
@@ -199,6 +232,10 @@ class GoalState(BaseModel):
     observations: list[dict[str, Any]] = Field(default_factory=list)
     selection_snapshot: SelectionSnapshot | None = None
     scope: dict[str, Any] | None = None
+    verification: VerificationState = Field(default_factory=VerificationState)
+    # 严格独立于 RunStatus.SUCCEEDED：仅当最终业务验收 verdict=="pass" 时为 True
+    goal_achieved: bool | None = None
+    enable_final_verification: bool = True
     last_progress_at: str | None = None
 
 
@@ -219,10 +256,11 @@ def initial_goal_state(
     approved_revisions: int = 0,
     system_hard_tool_calls: int = 12,
     system_hard_image_calls: int = 6,
-    system_hard_vlm_calls: int = 6,
+    system_hard_vlm_calls: int = 7,
     system_hard_revisions: int = 2,
     reserved_final_verify_vlm_calls: int = 1,
     system_execution_timeout_seconds: float = 300.0,
+    enable_final_verification: bool = True,
 ) -> GoalState:
     """根据 Phase 2.1 多模态规划结果构建首版 GoalState（一律待用户首次确认）。"""
     planned_tools = len(steps)
@@ -299,6 +337,7 @@ def initial_goal_state(
         budget=budget,
         selection_snapshot=selection_snapshot,
         scope=scope_dict,
+        enable_final_verification=enable_final_verification,
         last_progress_at=utcnow_iso(),
     )
 
