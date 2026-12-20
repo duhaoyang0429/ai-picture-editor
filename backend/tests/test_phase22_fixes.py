@@ -749,3 +749,309 @@ async def test_atomic_checkpoint_closes_crash_window_and_recovers_stranded_runni
         is True
     )
     assert advanced == 1
+
+
+async def test_initial_planner_rejects_pre_step_as_deliverable_or_initial_input():
+    """初始规划器必须禁止 pre_step:s1 与 pre_step:missing 作为最终交付物或初始步骤输入。"""
+    from app.agent.multimodal_planner import MultimodalPlanRequest, plan_multimodal
+
+    for bad_ref in ("pre_step:s1", "pre_step:missing"):
+        async def bad_deliv_client(messages, tools, tool_choice, _ref=bad_ref):
+            return MultimodalModelResponse(
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "name": "submit_goal_plan",
+                        "args": {
+                            "action": "execute",
+                            "visual_observation": "商品图。",
+                            "summary": "改价。",
+                            "steps": [{"tool": "replace_region", "params": {"prompt": "改价"}}],
+                            "deliverables": [{"artifact_ref": _ref, "description": "非法快照"}],
+                            "acceptance": [],
+                        },
+                    }
+                ]
+            )
+
+        res = await plan_multimodal(
+            MultimodalPlanRequest(
+                goal="改价", canvas_summary="画幅 512×512", image_bytes=_png()
+            ),
+            model_client=bad_deliv_client,
+        )
+        assert res.action == "failed"
+        assert "pre_step" in (res.error or "")
+
+    async def bad_step_ref_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_2",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "商品图。",
+                        "summary": "改价。",
+                        "steps": [
+                            {
+                                "tool": "replace_region",
+                                "params": {"prompt": "改价", "artifact_ref": "pre_step:s1"},
+                            }
+                        ],
+                        "deliverables": [{"artifact_ref": "step:s1", "description": "图"}],
+                        "acceptance": [],
+                    },
+                }
+            ]
+        )
+
+    res2 = await plan_multimodal(
+        MultimodalPlanRequest(goal="改价", canvas_summary="画幅 512×512", image_bytes=_png()),
+        model_client=bad_step_ref_client,
+    )
+    assert res2.action == "failed"
+    assert "pre_step" in (res2.error or "")
+
+
+async def test_post_auth_replan_crash_recovery_never_completes_defective_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """确认追加授权后模拟崩溃（running + pending_post_auth_replan 及 observing 租约过期）：
+    恢复后必须保留 post_auth_replan 语义并继续补规划，绝不直接 completed 交付原缺陷图。
+    """
+    from app.agent.goal_state import ObservationCheckpoint, PendingPostAuthReplan
+    from app.services import agent as agent_service
+
+    user_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+    s1_rid = uuid.uuid4()
+    orig_id = uuid.uuid4()
+    bad_art_id = uuid.uuid4()
+    doc = _doc(1080, 1080, asset_id=bad_art_id)
+    record = SimpleNamespace(
+        id=session_id,
+        user_id=user_id,
+        revision=2,
+        current_asset_id=bad_art_id,
+        original_asset_id=orig_id,
+        document=doc.model_dump(mode="json"),
+    )
+    t0 = datetime(2026, 12, 20, 7, 0, 0, tzinfo=UTC)
+    steps = [
+        {
+            "id": "s1",
+            "tool": "replace_region",
+            "params": {"prompt": "把 ¥199 改为 ¥149"},
+            "depends_on": [],
+            "run_id": str(s1_rid),
+            "status": "succeeded",
+            "pre_canvas_asset_id": str(orig_id),
+            "pre_layer_asset_ids": {BASE_LAYER_ID: str(orig_id)},
+            "pre_target_layer_id": BASE_LAYER_ID,
+        }
+    ]
+    state = initial_goal_state(
+        steps=steps,
+        deliverables=[
+            {
+                "deliverable_id": "d1",
+                "artifact_ref": "step:s1",
+                "description": "改价促销图",
+                "ratio": "1:1",
+            }
+        ],
+        acceptance=[],
+        visual_observation="促销图。",
+        scope=None,
+        canvas_key=goal_agent._canvas_key(doc),
+        canvas_revision=2,
+        canvas_asset_id=str(orig_id),
+        approved_extra_tool_calls=1,
+        approved_extra_image_calls=1,
+        approved_revisions=1,
+    )
+    state.authorization.confirmed = True
+    state.budget.spent_tool_calls = 1
+    state.budget.spent_image_calls = 1
+    # 场景 1：模拟 confirm 后在 phase="running" + pending_post_auth_replan 时崩溃
+    state.phase = "running"
+    state.pending_post_auth_replan = PendingPostAuthReplan(
+        step_id="s1",
+        source_run_id=str(s1_rid),
+        trigger="receipt_warning",
+        created_at=utcnow_iso(t0),
+    )
+    start_execution_clock(state, now=t0)
+
+    turn = SimpleNamespace(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        session_id=session_id,
+        revision=1,
+        goal="把 ¥199 改为 ¥149",
+        reply="已授权",
+        plan=steps,
+        goal_state=dump_goal_state(state, bump_version=False),
+        status=RunStatus.RUNNING,
+        error=None,
+    )
+    s1_run = SimpleNamespace(
+        id=s1_rid,
+        user_id=user_id,
+        session_id=session_id,
+        tool="replace_region",
+        params={"prompt": "把 ¥199 改为 ¥149"},
+        status=RunStatus.SUCCEEDED,
+        failure_kind=None,
+        error=None,
+        result={
+            "asset_ids": [str(bad_art_id)],
+            "receipt": {
+                "tool": "replace_region",
+                "status": "succeeded",
+                "canvas_mutated": True,
+                "warnings": ["unexpected_high_transparency"],
+            },
+        },
+    )
+
+    class _DB:
+        async def scalar(self, stmt):
+            return turn
+
+        async def get(self, model, ident, **kwargs):
+            return s1_run if ident == s1_rid else turn
+
+        async def refresh(self, obj):
+            return None
+
+        async def commit(self):
+            return None
+
+    leases: dict[uuid.UUID, str] = {}
+    monkeypatch.setattr(
+        goal_agent,
+        "_acquire_obs_lease",
+        lambda tid, tok, ttl=120, *, force=False: _val(
+            leases.__setitem__(tid, tok) is None if force else leases.setdefault(tid, tok) == tok
+        ),
+    )
+    monkeypatch.setattr(
+        goal_agent, "_is_obs_lease_held", lambda tid, tok: _val(leases.get(tid) == tok)
+    )
+    monkeypatch.setattr(
+        goal_agent, "_release_obs_lease", lambda tid, tok: _val(leases.pop(tid, None))
+    )
+    monkeypatch.setattr(goal_agent, "_schedule_delayed_recovery", lambda *a, **k: _val(None))
+    monkeypatch.setattr(goal_agent.sessions, "load_fresh", lambda db, sid: _val(record))
+    monkeypatch.setattr(agent_service, "describe", lambda db, rec: _val("画幅 1080×1080"))
+    monkeypatch.setattr(
+        goal_agent.assets,
+        "get_for_user",
+        lambda db, uid, aid: _val(
+            SimpleNamespace(id=aid, kind=AssetKind.GENERATED, storage_key=f"k/{aid}")
+        ),
+    )
+    monkeypatch.setattr(goal_agent.storage, "get", lambda key: _val(_png()))
+    monkeypatch.setattr(goal_agent, "flag_modified", lambda *a, **k: None)
+
+    captured_prompts: list[str] = []
+
+    async def replan_obs(messages, tools, tool_choice):
+        captured_prompts.append(messages[-1]["content"][0]["text"])
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_rec",
+                    "name": "submit_observation_decision",
+                    "args": {
+                        "action": "revise",
+                        "visual_assessment": "崩溃恢复后补规划修复。",
+                        "reason": "基于 pre_step:s1 重编",
+                        "revised_steps": [
+                            {
+                                "tool": "replace_region",
+                                "params": {"artifact_ref": "pre_step:s1", "prompt": "改为 ¥149"},
+                            }
+                        ],
+                        "deliverable_updates": [
+                            {"deliverable_id": "d1", "artifact_ref": "step:r2_1"}
+                        ],
+                        "ref_remap": {"step:s1": "step:r2_1"},
+                    },
+                }
+            ]
+        )
+
+    advanced_calls = 0
+
+    async def spy_adv(session, t, **kwargs):
+        nonlocal advanced_calls
+        advanced_calls += 1
+        return t
+
+    monkeypatch.setattr(goal_agent, "advance_goal_turn", spy_adv)
+    db = _DB()
+
+    did = await goal_agent.recover_goal_turn_state(
+        db,  # type: ignore[arg-type]
+        turn.id,
+        now=t0 + timedelta(seconds=2),
+        observer_client=replan_obs,
+    )
+    assert did is True
+    assert advanced_calls == 1
+    assert captured_prompts and "<authorization_update>" in captured_prompts[0]
+    after = load_goal_state(turn.goal_state)
+    assert after is not None
+    assert after.plan_version == 2
+    assert after.pending_post_auth_replan is None
+    assert [s["id"] for s in turn.plan] == ["s1", "r2_1"]
+
+    # 场景 2：observing + post_auth_replan=True 租约过期，恢复时模型误回 continue -> fail-closed！
+    st2 = load_goal_state(turn.goal_state)
+    assert st2 is not None
+    st2.phase = "observing"
+    st2.checkpoint = ObservationCheckpoint(
+        token="expired_post_auth_tok",
+        step_id="s1",
+        run_id=str(s1_rid),
+        plan_version=1,
+        state_version=st2.state_version,
+        trigger="receipt_warning",
+        post_auth_replan=True,
+        started_at=utcnow_iso(t0),
+        lease_expires_at=utcnow_iso(t0 + timedelta(seconds=60)),
+        attempts=1,
+    )
+    turn.plan = steps
+    turn.goal_state = dump_goal_state(st2, bump_version=False)
+    turn.status = RunStatus.RUNNING
+    leases.clear()
+
+    async def bad_continue_obs(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_cont",
+                    "name": "submit_observation_decision",
+                    "args": {
+                        "action": "continue",
+                        "visual_assessment": "忽略缺陷",
+                        "reason": "直接继续",
+                    },
+                }
+            ]
+        )
+
+    did2 = await goal_agent.recover_goal_turn_state(
+        db,  # type: ignore[arg-type]
+        turn.id,
+        now=t0 + timedelta(seconds=120),
+        observer_client=bad_continue_obs,
+    )
+    assert did2 is True
+    assert turn.status is RunStatus.FAILED
+    final_st = load_goal_state(turn.goal_state)
+    assert final_st is not None and final_st.phase == "failed"

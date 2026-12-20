@@ -144,9 +144,17 @@ class ObservationCheckpoint(BaseModel):
     plan_version: int = Field(ge=1)
     state_version: int = Field(ge=1)
     trigger: Literal["observe_after", "receipt_warning", "tool_failure"]
+    post_auth_replan: bool = False
     started_at: str
     lease_expires_at: str
     attempts: int = Field(default=1, ge=1)
+
+
+class PendingPostAuthReplan(BaseModel):
+    step_id: str
+    source_run_id: str
+    trigger: Literal["observe_after", "receipt_warning", "tool_failure"] = "receipt_warning"
+    created_at: str
 
 
 class PendingReconfirm(BaseModel):
@@ -185,6 +193,7 @@ class GoalState(BaseModel):
     authorization: AuthorizationScope
     budget: BudgetState
     checkpoint: ObservationCheckpoint | None = None
+    pending_post_auth_replan: PendingPostAuthReplan | None = None
     pending_reconfirm: PendingReconfirm | None = None
     ref_remap: dict[str, str] = Field(default_factory=dict)
     observations: list[dict[str, Any]] = Field(default_factory=list)

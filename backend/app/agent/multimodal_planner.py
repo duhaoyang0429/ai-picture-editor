@@ -512,6 +512,25 @@ def _check_allowed_and_hidden(
                         invalid_fields=(hidden_key,),
                     )
                 )
+        raw_ref = step.params.get("artifact_ref")
+        if raw_ref is not None:
+            try:
+                parsed_ref = parse_artifact_ref(str(raw_ref))
+            except ValueError:
+                parsed_ref = None
+            if parsed_ref is not None and parsed_ref.kind == "pre_step":
+                raise plan_mod.PlanValidationError(
+                    plan_mod.PlanIssue(
+                        kind=plan_mod.IssueKind.INVALID_PARAMS,
+                        message=(
+                            "初始规划阶段尚无已执行步骤，不允许在步骤参数中使用 pre_step 引用。"
+                        ),
+                        step_index=idx,
+                        tool=step.tool,
+                        params=dict(step.params),
+                        invalid_fields=("artifact_ref",),
+                    )
+                )
 
 
 def _plan_can_mutate_canvas(
@@ -590,11 +609,16 @@ def _validate_single_deliverable(
             )
         ) from exc
 
-    if parsed.kind == "original":
+    if parsed.kind in {"original", "pre_step"}:
+        msg = (
+            "执行计划不能以未修改的 original 作为最终交付物。"
+            if parsed.kind == "original"
+            else "初始规划不能以步骤执行前快照 pre_step 作为最终交付物。"
+        )
         raise plan_mod.PlanValidationError(
             plan_mod.PlanIssue(
                 kind=plan_mod.IssueKind.INVALID_PARAMS,
-                message="执行计划不能以未修改的 original 作为最终交付物。",
+                message=msg,
                 invalid_fields=("deliverables",),
             )
         )
@@ -858,7 +882,7 @@ def _collect_protected_deliverables(
             parsed = parse_artifact_ref(item.artifact_ref)
         except ValueError:
             continue
-        if parsed.kind == "original":
+        if parsed.kind in {"original", "pre_step"}:
             continue
         if parsed.kind == "step" and parsed.step_id is not None:
             target_id = parsed.step_id

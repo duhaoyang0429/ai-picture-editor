@@ -44,6 +44,7 @@ from app.agent.goal_state import (
     DeliverableState,
     GoalState,
     ObservationCheckpoint,
+    PendingPostAuthReplan,
     PendingReconfirm,
     SelectionSnapshot,
     dump_goal_state,
@@ -588,6 +589,13 @@ async def confirm_goal_turn(
                 state.ref_remap.update(pending.ref_remap)
             state.budget.used_revisions += 1
         elif pending.reconfirm_mode == "replan_after_auth":
+            if pending.step_id and pending.source_run_id:
+                state.pending_post_auth_replan = PendingPostAuthReplan(
+                    step_id=pending.step_id,
+                    source_run_id=pending.source_run_id,
+                    trigger=pending.source_trigger or "receipt_warning",
+                    created_at=utcnow_iso(now),
+                )
             replan_after_auth_target = (
                 pending.step_id,
                 pending.source_run_id,
@@ -623,10 +631,7 @@ async def confirm_goal_turn(
     start_execution_clock(state, now=now)
     turn.status = RunStatus.RUNNING
     turn.error = None
-    _save_turn(turn, steps, state, now=now)
-    await session.commit()
-
-    # 若此前 reconfirm 尚未生成修订计划，先在追加授权后补规划再执行，绝不直接 completed 交付缺陷图
+    # 若此前 reconfirm 尚未生成修订计划：在同一事务内持久化待补规划意图并原子写入 observing 检查点
     if replan_after_auth_target is not None:
         src_step_id, src_run_id, src_trigger = replan_after_auth_target
         src_step = next(
@@ -637,29 +642,66 @@ async def confirm_goal_turn(
             await session.get(ToolRun, uuid.UUID(src_run_id)) if src_run_id is not None else None
         )
         if src_step is None or src_run is None:
-            locked = await _lock_turn(session, turn.id)
-            if locked is not None:
-                st = load_goal_state(locked.goal_state)
-                if st is not None:
-                    pause_execution_clock(st, now=now)
-                    release_all_pending_reservations(st)
-                    st.phase = "failed"
-                    locked.status = RunStatus.FAILED
-                    locked.error = "缺少原观察步骤执行记录，无法生成修复方案，未交付缺陷图。"
-                    locked.reply = locked.error
-                    _save_turn(locked, _copy_steps(locked.plan), st, now=now)
-                    await session.commit()
-                    await session.refresh(locked)
-                    return locked
+            pause_execution_clock(state, now=now)
+            release_all_pending_reservations(state)
+            state.pending_post_auth_replan = None
+            state.phase = "failed"
+            turn.status = RunStatus.FAILED
+            turn.error = "缺少原观察步骤执行记录，无法生成修复方案，未交付缺陷图。"
+            turn.reply = turn.error
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
             return turn
 
-        should_continue = await _enter_and_run_observation(
+        prep_status, obs_ctx = _prepare_observation_checkpoint_in_tx(
+            turn,
+            steps,
+            state,
+            src_step,
+            src_run,
+            trigger=src_trigger,
+            attempt=1,
+            obs_lease_ttl_seconds=_DEFAULT_OBS_LEASE_TTL_SECONDS,
+            post_auth_replan=True,
+            now=now,
+        )
+        if prep_status == "paused_or_failed":
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+
+        acquired = await _acquire_obs_lease(
+            turn.id,
+            obs_ctx["checkpoint_token"],
+            obs_ctx["obs_lease_ttl_seconds"],
+            force=True,
+        )
+        if not acquired:
+            # 即使租约暂未取得，也保留 pending_post_auth_replan 持久化，绝不误标 completed
+            settle_reservation(state, obs_ctx["obs_res_id"], consumed=False)
+            state.phase = "running"
+            state.checkpoint = None
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+
+        _save_turn(turn, steps, state, bump_version=True, now=now)
+        await session.commit()
+        await _schedule_delayed_recovery(
+            turn.id,
+            checkpoint_token=obs_ctx["checkpoint_token"],
+            delay_seconds=obs_ctx["obs_lease_ttl_seconds"] + 5,
+        )
+        should_continue = await _execute_observation_phase2_and_3(
             session,
             turn.id,
             src_step,
             src_run,
             trigger=src_trigger,
-            attempt=1,
+            obs_ctx=obs_ctx,
             post_auth_replan=True,
             now=now,
             observer_client=observer_client,
@@ -671,6 +713,8 @@ async def confirm_goal_turn(
             session, refreshed, now=now, observer_client=observer_client
         )
 
+    _save_turn(turn, steps, state, now=now)
+    await session.commit()
     return await advance_goal_turn(session, turn, now=now, observer_client=observer_client)
 
 
@@ -711,6 +755,7 @@ async def cancel_goal_turn(
     pause_execution_clock(state, now=now)
     release_all_pending_reservations(state)
     state.checkpoint = None
+    state.pending_post_auth_replan = None
     state.pending_reconfirm = None
     state.phase = "canceled"
 
@@ -764,6 +809,48 @@ async def advance_goal_turn(
             await session.commit()
             await session.refresh(turn)
             return turn
+
+        # 1.5) 若存在待补规划意图，禁止直接推进或误标 completed，转交补规划观察
+        if state.pending_post_auth_replan is not None:
+            pending_replan = state.pending_post_auth_replan
+            src_step = next(
+                (
+                    s
+                    for s in steps
+                    if s.get("id") == pending_replan.step_id and not s.get("superseded")
+                ),
+                None,
+            )
+            src_run = await session.get(ToolRun, uuid.UUID(pending_replan.source_run_id))
+            if src_step is None or src_run is None:
+                pause_execution_clock(state, now=now)
+                release_all_pending_reservations(state)
+                state.pending_post_auth_replan = None
+                state.phase = "failed"
+                turn.status = RunStatus.FAILED
+                turn.error = "待补规划关联的执行记录缺失，未交付缺陷图。"
+                turn.reply = turn.error
+                _save_turn(turn, steps, state, now=now)
+                await session.commit()
+                await session.refresh(turn)
+                return turn
+            await session.commit()
+            should_cont = await _enter_and_run_observation(
+                session,
+                turn_id,
+                src_step,
+                src_run,
+                trigger=pending_replan.trigger,
+                attempt=1,
+                force_acquire_lease=True,
+                post_auth_replan=True,
+                now=now,
+                observer_client=observer_client,
+            )
+            if not should_cont:
+                refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+                return refreshed or turn
+            continue
 
         # 2) 寻找下一个就绪的活跃步骤
         active_ready = [s for s in plan_mod.ready(steps) if not s.get("superseded")]
@@ -937,6 +1024,7 @@ def _prepare_observation_checkpoint_in_tx(
     trigger: Literal["observe_after", "receipt_warning", "tool_failure"],
     attempt: int,
     obs_lease_ttl_seconds: int,
+    post_auth_replan: bool = False,
     now: datetime | None,
 ) -> tuple[Literal["proceed", "skip_continue", "paused_or_failed"], dict[str, Any]]:
     """在已持有的 AgentRun 行锁事务内原子预占 VLM 并写入 observing 检查点（消除崩溃窗口）。"""
@@ -952,12 +1040,13 @@ def _prepare_observation_checkpoint_in_tx(
             pause_execution_clock(state, now=now)
             release_all_pending_reservations(state)
             steps[:] = plan_mod.cancel_remaining(steps)
+            state.pending_post_auth_replan = None
             state.phase = "failed"
             turn.status = RunStatus.FAILED
             turn.error = vlm_decision.reason
             turn.reply = vlm_decision.reason
             return "paused_or_failed", {}
-        if trigger == "receipt_warning":
+        if trigger == "receipt_warning" or post_auth_replan:
             warnings = receipt.get("warnings") or []
             req_t, req_i, req_r = _default_replan_budget_ask(state)
             pause_execution_clock(state, now=now)
@@ -1005,6 +1094,7 @@ def _prepare_observation_checkpoint_in_tx(
         plan_version=expected_plan_version,
         state_version=expected_state_version,
         trigger=trigger,
+        post_auth_replan=post_auth_replan,
         started_at=utcnow_iso(current_dt),
         lease_expires_at=utcnow_iso(current_dt + timedelta(seconds=obs_lease_ttl_seconds)),
         attempts=attempt,
@@ -1247,6 +1337,7 @@ async def _enter_and_run_observation(
         trigger=trigger,
         attempt=attempt,
         obs_lease_ttl_seconds=obs_lease_ttl_seconds,
+        post_auth_replan=post_auth_replan,
         now=now,
     )
     if prep_status == "paused_or_failed":
@@ -1394,6 +1485,7 @@ async def _execute_observation_phase2_and_3(
 
         steps = _copy_steps(turn.plan)
         state.checkpoint = None
+        state.pending_post_auth_replan = None
 
         if no_visual_image:
             settle_reservation(state, obs_res_id, consumed=False)
@@ -1758,6 +1850,7 @@ async def recover_goal_turn_state(
         old_token = checkpoint.token
         next_attempt = checkpoint.attempts + 1
         trigger = checkpoint.trigger
+        post_auth = checkpoint.post_auth_replan
         step = next(
             (s for s in steps if s.get("id") == checkpoint.step_id and not s.get("superseded")),
             None,
@@ -1767,10 +1860,11 @@ async def recover_goal_turn_state(
         if checkpoint.attempts >= max_attempts or step is None or run is None:
             pause_execution_clock(state, now=current_dt)
             state.checkpoint = None
+            state.pending_post_auth_replan = None
             state.phase = "awaiting_reconfirm"
             state.pending_reconfirm = PendingReconfirm(
                 kind="observation_recovery_exhausted",
-                reconfirm_mode="resume",
+                reconfirm_mode="replan_after_auth" if post_auth else "resume",
                 reason="中途视觉观察多次超时未能完成，请核对当前图片后决定继续或取消。",
                 step_id=checkpoint.step_id,
                 source_run_id=checkpoint.run_id,
@@ -1787,6 +1881,13 @@ async def recover_goal_turn_state(
 
         state.checkpoint = None
         state.phase = "running"
+        if post_auth:
+            state.pending_post_auth_replan = PendingPostAuthReplan(
+                step_id=checkpoint.step_id,
+                source_run_id=checkpoint.run_id,
+                trigger=trigger,
+                created_at=utcnow_iso(current_dt),
+            )
         _save_turn(locked, steps, state, now=current_dt)
         await session.commit()
         await _release_obs_lease(turn_id, old_token)
@@ -1799,6 +1900,7 @@ async def recover_goal_turn_state(
             trigger=trigger,
             attempt=next_attempt,
             force_acquire_lease=True,
+            post_auth_replan=post_auth,
             now=current_dt,
             observer_client=observer_client,
         )
@@ -1810,7 +1912,52 @@ async def recover_goal_turn_state(
                 )
         return True
 
-    # 场景 B：ToolRun 已在数据库落库终态，但 worker 在回调 continue_goal_plan 前崩溃
+    # 场景 B：running 态存在持久化待补规划意图（如确认后崩溃）-> 继续补规划，绝不误标 completed
+    if state.phase == "running":
+        if state.pending_post_auth_replan is not None:
+            pending_replan = state.pending_post_auth_replan
+            src_step = next(
+                (
+                    s
+                    for s in steps
+                    if s.get("id") == pending_replan.step_id and not s.get("superseded")
+                ),
+                None,
+            )
+            src_run = await session.get(ToolRun, uuid.UUID(pending_replan.source_run_id))
+            if src_step is None or src_run is None:
+                pause_execution_clock(state, now=current_dt)
+                release_all_pending_reservations(state)
+                state.pending_post_auth_replan = None
+                state.phase = "failed"
+                locked.status = RunStatus.FAILED
+                locked.error = "待补规划关联的执行记录缺失，未交付缺陷图。"
+                locked.reply = locked.error
+                _save_turn(locked, steps, state, now=current_dt)
+                await session.commit()
+                return True
+            await session.commit()
+            should_continue = await _enter_and_run_observation(
+                session,
+                turn_id,
+                src_step,
+                src_run,
+                trigger=pending_replan.trigger,
+                attempt=1,
+                force_acquire_lease=True,
+                post_auth_replan=True,
+                now=current_dt,
+                observer_client=observer_client,
+            )
+            if should_continue:
+                refreshed = await session.get(AgentRun, turn_id, populate_existing=True)
+                if refreshed is not None:
+                    await advance_goal_turn(
+                        session, refreshed, now=current_dt, observer_client=observer_client
+                    )
+            return True
+
+        # 场景 B2：ToolRun 已在数据库落库终态，但 worker 在回调 continue_goal_plan 前崩溃
     if state.phase == "running":
         for step in steps:
             if (
