@@ -68,7 +68,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
         placeholder={
           planActive ? '当前计划进行中，确认、取消或等它结束后再发' : copy.placeholder
         }
-        onSend={(text) => send.mutate({ text, mode })}
+        onSend={(text) => send.mutateAsync({ text, mode })}
       />
     </>
   )

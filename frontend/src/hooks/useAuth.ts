@@ -40,5 +40,6 @@ export function useAuthActions() {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message
+  if (error instanceof TypeError) return '网络异常，请检查连接后重试'
   return error instanceof Error ? error.message : '请求失败，请稍后重试'
 }

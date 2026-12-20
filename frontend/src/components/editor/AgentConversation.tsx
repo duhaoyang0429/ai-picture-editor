@@ -28,12 +28,26 @@ export default function AgentConversation({
   mode?: AgentMode
 }) {
   const { data: turns = [], isPending } = useTurns(sessionId)
+  const scroller = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const latest = turns.at(-1)
+  const pendingTurnId =
+    latest?.status === 'queued' &&
+    (latest.goal_phase === 'awaiting_confirm' || latest.goal_phase === 'awaiting_reconfirm')
+      ? latest.id
+      : null
 
   useEffect(() => {
+    if (pendingTurnId) {
+      // 待确认卡片优先保证标题、问题说明与按钮完整出现在视口内
+      const target = scroller.current?.querySelector<HTMLElement>(
+        `[data-turn-id="${pendingTurnId}"]`,
+      )
+      target?.scrollIntoView({ block: 'start' })
+      return
+    }
     end.current?.scrollIntoView({ block: 'end' })
-  }, [turns.length, latest?.status])
+  }, [turns.length, pendingTurnId])
 
   if (isPending) {
     return <p className="text-faint min-h-0 flex-1 px-4 py-4 text-xs">加载中…</p>
@@ -50,9 +64,14 @@ export default function AgentConversation({
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+    <div
+      ref={scroller}
+      className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3"
+    >
       {turns.map((turn) => (
-        <TurnBlock key={turn.id} turn={turn} sessionId={sessionId} />
+        <div key={turn.id} data-turn-id={turn.id}>
+          <TurnBlock turn={turn} sessionId={sessionId} />
+        </div>
       ))}
       <div ref={end} />
     </div>
@@ -108,7 +127,7 @@ function PlanActions({ turn, sessionId }: { turn: Turn; sessionId: string }) {
       </div>
     )
   }
-  if (turn.status === 'failed') {
+  if (turn.status === 'failed' && turn.can_retry === true) {
     return (
       <div className="mr-6">
         <Action disabled={actions.busy} onClick={() => actions.retry(turn.id)}>

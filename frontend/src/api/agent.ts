@@ -38,6 +38,7 @@ export type ConfirmInput = {
   extra_tool_calls?: number
   extra_image_calls?: number
   extra_revisions?: number
+  confirm_token?: string
 }
 
 export type GoalDeliverable = {
@@ -135,6 +136,7 @@ export type PendingReconfirm = {
   proposed_deliverables: Record<string, unknown>[]
   ref_remap?: Record<string, string>
   created_at?: string
+  confirm_token?: string | null
 }
 
 export type CriterionResult = {
@@ -189,6 +191,8 @@ export type Turn = {
   pending_reconfirm?: PendingReconfirm | null
   verification?: GoalVerification | null
   observations?: GoalObservation[] | null
+  confirm_token?: string | null
+  can_retry?: boolean
 }
 
 export const agentApi = {

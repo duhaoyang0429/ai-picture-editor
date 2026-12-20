@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { agentApi, type AgentMode, type ConfirmInput, type Turn } from '@/api/agent'
-import { useAgentActivity } from '@/stores/agentActivity'
+import { activityKey, useAgentActivity } from '@/stores/agentActivity'
 import { toast } from '@/stores/toasts'
 import { errorMessage } from '@/hooks/useAuth'
 
@@ -32,18 +32,25 @@ function turnSignature(turn: Turn): string {
 
 export function useTurns(sessionId: string) {
   const queryClient = useQueryClient()
-  const hasPendingAction = useAgentActivity((state) => Object.keys(state.pending).length > 0)
+  const pending = useAgentActivity((state) => state.pending)
+  const cancelled = useAgentActivity((state) => state.cancelled)
+  const prefix = `${sessionId}:`
   const query = useQuery({
     queryKey: turnsKey(sessionId),
     queryFn: () => agentApi.turns(sessionId),
     // 第一步 SSE 结束时下一步可能还没写进计划，整轮 running 时接着拉，避免卡片停在「等待中」
     refetchInterval: (current) => {
       const last = current.state.data?.at(-1)
+      const suppressed = last ? Boolean(cancelled[activityKey(sessionId, last.id)]) : false
       const active =
-        last?.status === 'running' ||
-        last?.goal_phase === 'observing' ||
-        last?.goal_phase === 'verifying'
-      return active || hasPendingAction ? 800 : false
+        !suppressed &&
+        (last?.status === 'running' ||
+          last?.goal_phase === 'observing' ||
+          last?.goal_phase === 'verifying')
+      const pendingAction = Object.entries(pending).some(
+        ([key, count]) => count > 0 && key.startsWith(prefix) && !cancelled[key],
+      )
+      return active || pendingAction ? 800 : false
     },
   })
 
@@ -80,15 +87,13 @@ export function useSendMessage(sessionId: string) {
 
 export function usePlanActions(sessionId: string) {
   const refresh = useRefreshTurn(sessionId)
-  const began = useRef(new Set<string>())
   const cancelRequested = useRef(new Set<string>())
 
   const begin = (turnId: string) => {
-    useAgentActivity.getState().begin(turnId)
-    began.current.add(turnId)
+    useAgentActivity.getState().begin(sessionId, turnId)
   }
   const end = (turnId: string) => {
-    if (began.current.delete(turnId)) useAgentActivity.getState().end(turnId)
+    useAgentActivity.getState().end(sessionId, turnId)
   }
 
   const confirm = useMutation({
@@ -119,7 +124,10 @@ export function usePlanActions(sessionId: string) {
       begin(turnId)
       refresh()
     },
-    onSuccess: refresh,
+    onSuccess: (_data, turnId) => {
+      // 取消已生效：即使此前并发发出的确认请求尚未返回，也立即停止该轮轮询
+      useAgentActivity.getState().markCancelled(sessionId, turnId)
+    },
     onError: (error) => toast(errorMessage(error), 'danger'),
     onSettled: (_data, _error, turnId) => {
       end(turnId)

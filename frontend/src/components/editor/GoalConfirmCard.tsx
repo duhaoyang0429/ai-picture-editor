@@ -21,10 +21,12 @@ export function FirstConfirmCard({ turn, actions }: { turn: Turn; actions: PlanA
 
   const confirm = () => {
     if (busy) return
-    actions.confirm(
-      turn.id,
-      allowRepair ? { extra_tool_calls: 1, extra_image_calls: 1, extra_revisions: 1 } : {},
-    )
+    actions.confirm(turn.id, {
+      ...(allowRepair
+        ? { extra_tool_calls: 1, extra_image_calls: 1, extra_revisions: 1 }
+        : {}),
+      confirm_token: turn.confirm_token ?? undefined,
+    })
   }
 
   return (
@@ -144,6 +146,7 @@ export function ReconfirmCard({ turn, actions }: { turn: Turn; actions: PlanActi
       extra_tool_calls: pending.proposed_extra_tool_calls ?? 0,
       extra_image_calls: pending.proposed_extra_image_calls ?? 0,
       extra_revisions: pending.proposed_extra_revisions ?? 0,
+      confirm_token: pending.confirm_token ?? turn.confirm_token ?? undefined,
     })
   }
 

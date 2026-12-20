@@ -27,8 +27,7 @@ export default function GoalTurn({ turn, sessionId }: { turn: Turn; sessionId: s
     phase === 'failed'
   const canceling = actions.cancelingTurnId === turn.id
   const retrying = actions.retryingTurnId === turn.id
-  const canRetry =
-    turn.status === 'failed' && steps.some((step) => step.status === 'failed' && step.run_id)
+  const canRetry = turn.status === 'failed' && turn.can_retry === true
 
   return (
     <div className="space-y-2.5">
