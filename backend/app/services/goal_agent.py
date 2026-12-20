@@ -38,6 +38,7 @@ from app.agent.budget import (
     settle_reservation,
     start_execution_clock,
 )
+from app.agent.goal_revision import validate_and_build_revision
 from app.agent.goal_state import (
     DeliverableState,
     GoalState,
@@ -1074,6 +1075,7 @@ async def _run_mid_observation(
                     artifact_images=images,
                     trigger=trigger,
                     budget_hint=budget_hint,
+                    next_batch_prefix=f"r{expected_plan_version + 1}_",
                 ),
                 model_client=observer_client,
             )
@@ -1193,16 +1195,43 @@ async def _run_mid_observation(
 
         if obs_result.action == "reconfirm":
             pause_execution_clock(state, now=now)
-            state.phase = "awaiting_reconfirm"
-            state.pending_reconfirm = PendingReconfirm(
+            pending = PendingReconfirm(
                 kind="observer_reconfirm",
                 reason=obs_result.reason,
                 step_id=completed_step["id"],
                 canvas_key_at_pause=state.authorization.expected_canvas_key,
                 created_at=utcnow_iso(now),
             )
+            if obs_result.revised_steps:
+                try:
+                    rec = await sessions.load_fresh(session, turn.session_id)
+                except sessions.SessionNotFound:
+                    rec = None
+                if rec is not None:
+                    doc = LayerDocument.model_validate(rec.document)
+                    outcome = validate_and_build_revision(
+                        steps, state, obs_result, document=doc, goal=turn.goal
+                    )
+                    if outcome.status in {"apply", "needs_reconfirm"}:
+                        compat_ok, compat_reason, checked_steps = (
+                            await _validate_selection_for_steps(
+                                session, rec, state, outcome.new_steps
+                            )
+                        )
+                        if not compat_ok:
+                            pending.kind = "selection_incompatible"
+                            pending.reason = compat_reason
+                        else:
+                            pending.proposed_steps = checked_steps
+                            pending.proposed_deliverables = outcome.updated_deliverables
+                            pending.ref_remap = outcome.ref_remap
+                            pending.proposed_extra_tool_calls = outcome.extra_tool_calls
+                            pending.proposed_extra_image_calls = outcome.extra_image_calls
+                            pending.proposed_extra_revisions = outcome.extra_revisions
+            state.phase = "awaiting_reconfirm"
+            state.pending_reconfirm = pending
             turn.status = RunStatus.QUEUED
-            turn.reply = obs_result.user_message or obs_result.reason
+            turn.reply = obs_result.user_message or pending.reason
             _save_turn(turn, steps, state)
             await session.commit()
             return False
@@ -1231,7 +1260,7 @@ async def _apply_observer_revision(
     obs_result: ObservationResult,
     now: datetime | None = None,
 ) -> bool:
-    """应用观察决策的 revise 分支（2.2B 保障选区核验与安全挂起，2.2C 接入完整重映射）。"""
+    """应用观察决策的 revise 分支：完整校验多批次步骤、显式依赖、交付物重映射、选区与双层预算。"""
     try:
         record = await sessions.load_fresh(session, turn.session_id)
     except sessions.SessionNotFound:
@@ -1245,41 +1274,105 @@ async def _apply_observer_revision(
         await session.commit()
         return False
 
-    if obs_result.revised_steps:
-        compat_ok, compat_reason, _ = await _validate_selection_for_steps(
-            session, record, state, obs_result.revised_steps
-        )
-        if not compat_ok:
-            pause_execution_clock(state, now=now)
-            state.phase = "awaiting_reconfirm"
-            state.pending_reconfirm = PendingReconfirm(
-                kind="selection_incompatible",
-                reason=compat_reason,
-                step_id=completed_step["id"],
-                canvas_key_at_pause=_canvas_key(LayerDocument.model_validate(record.document)),
-                created_at=utcnow_iso(now),
-            )
-            turn.status = RunStatus.QUEUED
-            turn.reply = compat_reason
-            _save_turn(turn, steps, state)
-            await session.commit()
-            return False
-
-    # 2.2B 保守降级为二次核对；2.2C 将接入完整 goal_revision 校验与多批次自动修订
-    pause_execution_clock(state, now=now)
-    state.phase = "awaiting_reconfirm"
-    state.pending_reconfirm = PendingReconfirm(
-        kind="observer_reconfirm",
-        reason=obs_result.reason,
-        step_id=completed_step["id"],
-        canvas_key_at_pause=_canvas_key(LayerDocument.model_validate(record.document)),
-        created_at=utcnow_iso(now),
+    document = LayerDocument.model_validate(record.document)
+    current_key = _canvas_key(document)
+    outcome = validate_and_build_revision(
+        steps, state, obs_result, document=document, goal=turn.goal
     )
-    turn.status = RunStatus.QUEUED
-    turn.reply = obs_result.user_message or f"中途观察建议调整后续步骤：{obs_result.reason}"
-    _save_turn(turn, steps, state)
+
+    if outcome.status == "rejected_hard_limit":
+        pause_execution_clock(state, now=now)
+        release_all_pending_reservations(state)
+        steps = plan_mod.cancel_remaining(steps)
+        state.phase = "failed"
+        turn.status = RunStatus.FAILED
+        turn.error = outcome.reason
+        turn.reply = outcome.reason
+        _save_turn(turn, steps, state)
+        await session.commit()
+        return False
+
+    if outcome.status in {"rejected_drift", "invalid"}:
+        pause_execution_clock(state, now=now)
+        state.phase = "awaiting_reconfirm"
+        state.pending_reconfirm = PendingReconfirm(
+            kind="goal_change" if outcome.status == "rejected_drift" else "observer_reconfirm",
+            reason=outcome.reason,
+            step_id=completed_step["id"],
+            canvas_key_at_pause=current_key,
+            created_at=utcnow_iso(now),
+        )
+        turn.status = RunStatus.QUEUED
+        turn.reply = f"中途观察提出的调整未通过目标防漂移校验，已暂停核对：{outcome.reason}"
+        _save_turn(turn, steps, state)
+        await session.commit()
+        return False
+
+    # 继承原选区前严格校验画布几何与目标图层兼容性
+    compat_ok, compat_reason, checked_steps = await _validate_selection_for_steps(
+        session, record, state, outcome.new_steps
+    )
+    if not compat_ok:
+        pause_execution_clock(state, now=now)
+        state.phase = "awaiting_reconfirm"
+        state.pending_reconfirm = PendingReconfirm(
+            kind="selection_incompatible",
+            reason=compat_reason,
+            step_id=completed_step["id"],
+            canvas_key_at_pause=current_key,
+            created_at=utcnow_iso(now),
+        )
+        turn.status = RunStatus.QUEUED
+        turn.reply = compat_reason
+        _save_turn(turn, steps, state)
+        await session.commit()
+        return False
+
+    # 超出用户授权（但未超系统硬上限）：挂起 awaiting_reconfirm 交由用户显式扩容并确认新批次
+    if outcome.status == "needs_reconfirm":
+        pause_execution_clock(state, now=now)
+        state.phase = "awaiting_reconfirm"
+        state.pending_reconfirm = PendingReconfirm(
+            kind="budget_exceeded",
+            reason=outcome.reason,
+            step_id=completed_step["id"],
+            canvas_key_at_pause=current_key,
+            proposed_extra_tool_calls=outcome.extra_tool_calls,
+            proposed_extra_image_calls=outcome.extra_image_calls,
+            proposed_extra_revisions=outcome.extra_revisions,
+            proposed_steps=checked_steps,
+            proposed_deliverables=outcome.updated_deliverables,
+            ref_remap=outcome.ref_remap,
+            created_at=utcnow_iso(now),
+        )
+        turn.status = RunStatus.QUEUED
+        turn.reply = obs_result.user_message or outcome.reason
+        _save_turn(turn, steps, state)
+        await session.commit()
+        return False
+
+    # 落在用户授权内且全部防漂移与选区核验通过：追加新批次、保留已完成步骤、更新重映射
+    archived: list[dict[str, Any]] = []
+    for step in steps:
+        if step.get("superseded"):
+            archived.append(step)
+        elif step["status"] in {plan_mod.PENDING, plan_mod.WAITING}:
+            archived.append({**step, "status": plan_mod.CANCELED, "superseded": True})
+        else:
+            archived.append(step)
+
+    merged_steps = archived + checked_steps
+    state.plan_version = outcome.next_plan_version
+    state.deliverables = [
+        DeliverableState.model_validate(d) for d in outcome.updated_deliverables
+    ]
+    if outcome.ref_remap:
+        state.ref_remap.update(outcome.ref_remap)
+    state.budget.used_revisions += 1
+    state.phase = "running"
+    _save_turn(turn, merged_steps, state)
     await session.commit()
-    return False
+    return True
 
 
 async def recover_stale_observation(

@@ -192,6 +192,7 @@ class ObservationRequest:
     artifact_images: Sequence[tuple[str, bytes]]
     trigger: Literal["observe_after", "receipt_warning", "tool_failure"] = "observe_after"
     budget_hint: dict[str, Any] = field(default_factory=dict)
+    next_batch_prefix: str = "r2_"
     vision_max_edge: int = 768
 
 
@@ -340,6 +341,11 @@ def _build_observer_messages(
             _wrap_data(
                 "budget_state",
                 json.dumps(request.budget_hint, ensure_ascii=False, indent=2),
+            ),
+            _wrap_data(
+                "next_batch_prefix",
+                f"{request.next_batch_prefix}（如 {request.next_batch_prefix}1、"
+                f"{request.next_batch_prefix}2）",
             ),
             "请结合下方真实图片与回执核验当前步骤结果，并调用 `submit_observation_decision`。",
         ]

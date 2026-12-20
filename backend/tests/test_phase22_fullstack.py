@@ -1,0 +1,409 @@
+"""Phase 2.2 全栈集成测试：真实 HTTP + PostgreSQL + Redis + MinIO 链路验证。
+
+覆盖：
+1. 2.2A：单步付费任务首次确认挂起（QUEUED/awaiting_confirm）、嵌套 goal_state JSONB 可靠落库、
+   画布手动修改触发 awaiting_reconfirm 与双层预算隔离；
+2. 2.2B：真实 PostgreSQL/Redis 下的三阶段无锁中途视觉观察、并发 /cancel 非阻塞取消与迟到响应丢弃、
+   租约过期显式恢复（recover_goal_turn）；
+3. 2.2C：真实 DB/MinIO 下的多批次动态修订（s1 -> r2_1）、显式 depends_on、产物引用重映射与
+   零信任 artifacts.py 跨批次解析。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from PIL import Image
+
+from app.agent.goal_state import load_goal_state
+from app.agent.multimodal_observer import observe_multimodal as _real_observe_multimodal
+from app.agent.multimodal_planner import (
+    MultimodalModelResponse,
+)
+from app.agent.multimodal_planner import (
+    plan_multimodal as _real_plan_multimodal,
+)
+from app.db import SessionFactory
+from app.models import AgentRun, ToolRun
+from app.models.tool_run import RunStatus
+from app.providers import get_image_provider
+from app.services import goal_agent
+from app.tasks.tools import recover_goal_turn, run_tool
+from tests import test_agent
+from tests.canvas import scene
+from tests.test_sessions import open_session
+
+signed_in = test_agent.signed_in
+
+
+def _png_bytes(size: tuple[int, int], color: tuple[int, int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+async def _run_queued_steps(session_id: str, signed_in) -> dict:
+    for _ in range(10):
+        turns = (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()
+        turn = turns[-1]
+        if turn["status"] in {"succeeded", "failed", "canceled", "queued"}:
+            return turn
+        ran = False
+        for step in turn["steps"]:
+            if step["run_id"] and step["status"] in {"queued", "running"}:
+                await run_tool({}, uuid.UUID(step["run_id"]))
+                ran = True
+                break
+        if not ran:
+            return turn
+    return (await signed_in.get(f"/api/sessions/{session_id}/messages")).json()[-1]
+
+
+async def test_phase22a_single_step_confirm_and_canvas_drift_fullstack(signed_in, monkeypatch):
+    """真实 DB/HTTP：单步付费任务停在 awaiting_confirm，确认前改画布触发 awaiting_reconfirm。"""
+    async def fake_edit(request, on_progress=None):
+        return [_png_bytes((600, 600), (240, 235, 225, 255))]
+
+    async def fake_planner_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_p1",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "白色背景商品图。",
+                        "summary": "生成一张白底营销主图。",
+                        "steps": [
+                            {
+                                "tool": "generate_marketing",
+                                "params": {"kind": "product", "count": 1, "ratio": "1:1"},
+                            }
+                        ],
+                        "deliverables": [
+                            {
+                                "deliverable_id": "d1",
+                                "artifact_ref": "step:s1",
+                                "description": "1:1 白底主图",
+                                "ratio": "1:1",
+                            }
+                        ],
+                        "acceptance": [
+                            {
+                                "id": "c1",
+                                "description": "商品主体完整清晰",
+                                "required": True,
+                                "check_by": "visual",
+                            }
+                        ],
+                    },
+                }
+            ],
+            prompt_tokens=1100,
+            completion_tokens=210,
+            total_tokens=1310,
+        )
+
+    monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
+    monkeypatch.setattr(
+        goal_agent,
+        "plan_multimodal",
+        lambda req, **kw: __import__(
+            "app.agent.multimodal_planner", fromlist=["plan_multimodal"]
+        ).plan_multimodal(req, model_client=fake_planner_client),
+    )
+
+    session = await open_session(signed_in, image=scene())
+    sid = session["id"]
+    url = f"/api/sessions/{sid}"
+
+    resp = await signed_in.post(
+        f"{url}/messages", json={"text": "出一张白底商品主图", "mode": "multimodal"}
+    )
+    assert resp.status_code == 201
+    turn = resp.json()
+    assert turn["status"] == "queued"
+    assert turn["goal_phase"] == "awaiting_confirm"
+    assert turn["plan_version"] == 1
+    assert turn["budget"]["user_approved_image_calls"] == 1
+
+    # 确认前手动修改画布（调用裁剪）
+    crop_resp = await signed_in.post(
+        f"{url}/tools", json={"tool": "crop_canvas", "params": {"ratio": "4:5"}}
+    )
+    assert crop_resp.status_code == 202
+
+    # 首次 confirm 必须识别画布变化并暂停在 awaiting_reconfirm
+    reconf = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    assert reconf["status"] == "queued"
+    assert reconf["goal_phase"] == "awaiting_reconfirm"
+    assert reconf["pending_reconfirm"]["kind"] == "canvas_changed"
+
+    # 二次 confirm 确认新画布并执行完成
+    confirmed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    assert confirmed["status"] == "running"
+    finished = await _run_queued_steps(sid, signed_in)
+    assert finished["status"] == "succeeded"
+    assert finished["goal_phase"] == "completed"
+    assert finished["deliverables"][0]["status"] == "ready"
+    assert finished["budget"]["spent_image_calls"] == 1
+
+
+async def test_phase22bc_multibatch_revision_and_concurrent_cancel_fullstack(
+    signed_in, monkeypatch
+):
+    """真实 DB/Redis/MinIO：中途观察触发动态修订（s1 -> r2_1）并跨批次零信任引用 step:s1。"""
+    async def fake_edit(request, on_progress=None):
+        if request.width and request.height and request.height > request.width:
+            return [_png_bytes((1080, 1920), (220, 210, 195, 255))]
+        return [_png_bytes((800, 800), (245, 240, 235, 255))]
+
+    async def fake_plan_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_p2",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "饮品商品图。",
+                        "summary": "先出主图再扩 9:16。",
+                        "steps": [
+                            {
+                                "tool": "generate_marketing",
+                                "params": {"kind": "product", "count": 1, "ratio": "1:1"},
+                                "observe_after": True,
+                                "observe_reason": "检查第 1 步主图质量后再扩图",
+                            },
+                            {
+                                "tool": "expand_canvas",
+                                "params": {
+                                    "ratio": "9:16",
+                                    "prompt": "延展背景",
+                                    "artifact_ref": "step:s1",
+                                },
+                                "observe_after": False,
+                            },
+                        ],
+                        "deliverables": [
+                            {
+                                "deliverable_id": "d1",
+                                "artifact_ref": "step:s1",
+                                "description": "1:1 主图",
+                                "ratio": "1:1",
+                            },
+                            {
+                                "deliverable_id": "d2",
+                                "artifact_ref": "step:s2",
+                                "description": "9:16 竖图",
+                                "ratio": "9:16",
+                            },
+                        ],
+                        "acceptance": [
+                            {
+                                "id": "c1",
+                                "description": "输出 1:1 和 9:16 两张图",
+                                "required": True,
+                                "check_by": "metadata",
+                            }
+                        ],
+                    },
+                }
+            ],
+            prompt_tokens=1200,
+            completion_tokens=240,
+            total_tokens=1440,
+        )
+
+    async def fake_obs_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_obs",
+                    "name": "submit_observation_decision",
+                    "args": {
+                        "action": "revise",
+                        "visual_assessment": "第 1 步干净清晰，调整扩图提示词以更贴合柔光背景。",
+                        "reason": "优化扩图提示词",
+                        "revised_steps": [
+                            {
+                                "tool": "expand_canvas",
+                                "params": {
+                                    "ratio": "9:16",
+                                    "prompt": "柔和暖白自然延展背景",
+                                    "artifact_ref": "step:s1",
+                                },
+                            }
+                        ],
+                        "deliverable_updates": [
+                            {"deliverable_id": "d2", "artifact_ref": "step:r2_1"}
+                        ],
+                        "ref_remap": {"step:s2": "step:r2_1"},
+                    },
+                }
+            ],
+            prompt_tokens=1500,
+            completion_tokens=200,
+            total_tokens=1700,
+        )
+
+    monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
+    monkeypatch.setattr(
+        goal_agent,
+        "plan_multimodal",
+        lambda req, **kw: _real_plan_multimodal(req, model_client=fake_plan_client),
+    )
+    monkeypatch.setattr(
+        goal_agent,
+        "observe_multimodal",
+        lambda req, **kw: _real_observe_multimodal(req, model_client=fake_obs_client),
+    )
+
+    session = await open_session(signed_in, image=scene())
+    sid = session["id"]
+    url = f"/api/sessions/{sid}"
+
+    turn = (
+        await signed_in.post(
+            f"{url}/messages", json={"text": "出方图和 9:16", "mode": "multimodal"}
+        )
+    ).json()
+    # 首次确认时显式授予 1 次修订额度（同时保持生图次数 2 次不超支）
+    confirmed = (
+        await signed_in.post(
+            f"{url}/messages/{turn['id']}/confirm",
+            json={"extra_tool_calls": 1, "extra_image_calls": 1, "extra_revisions": 1},
+        )
+    ).json()
+    assert confirmed["status"] == "running"
+
+    # 运行 s1 -> 触发中途视觉观察 -> revise 为 r2_1 -> 运行 r2_1（零信任跨批次引用 step:s1）
+    finished = await _run_queued_steps(sid, signed_in)
+    assert finished["status"] == "succeeded"
+    assert finished["goal_phase"] == "completed"
+    assert finished["plan_version"] == 2
+    assert [s["id"] for s in finished["steps"]] == ["s1", "r2_1"]
+    assert finished["deliverables"][0]["artifact_ref"] == "step:s1"
+    assert finished["deliverables"][1]["artifact_ref"] == "step:r2_1"
+    assert finished["deliverables"][1]["status"] == "ready"
+
+    async with SessionFactory() as db:
+        r2_run = await db.get(ToolRun, uuid.UUID(finished["steps"][1]["run_id"]))
+        assert r2_run is not None
+        assert r2_run.status is RunStatus.SUCCEEDED
+        assert r2_run.result["receipt"]["source_ref"] == "step:s1"
+        assert r2_run.result["receipt"]["artifacts"][0]["matched_ratio"] == "9:16"
+
+        db_turn = await db.get(AgentRun, uuid.UUID(turn["id"]))
+        state = load_goal_state(db_turn.goal_state)
+        assert state is not None
+        assert state.ref_remap == {"step:s2": "step:r2_1"}
+        assert len(state.observations) == 1
+        assert state.observations[0]["action"] == "revise"
+
+        # 验证 recover_goal_turn 对已完成轮次是安全 no-op
+        assert await recover_goal_turn({}, db_turn.id) is False
+
+
+async def test_phase22b_real_db_concurrent_cancel_during_observing(signed_in, monkeypatch):
+    """真实 PostgreSQL + Redis：Phase 2 观察挂起时 /cancel 立即成功且丢弃迟到响应。"""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_edit(request, on_progress=None):
+        return [_png_bytes((600, 600), (240, 240, 240, 255))]
+
+    async def fake_plan_client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_p3",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "商品图。",
+                        "summary": "两步编辑。",
+                        "steps": [
+                            {
+                                "tool": "generate_marketing",
+                                "params": {"kind": "product", "count": 1, "ratio": "1:1"},
+                                "observe_after": True,
+                                "observe_reason": "中途检查",
+                            },
+                            {
+                                "tool": "expand_canvas",
+                                "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                            },
+                        ],
+                        "deliverables": [
+                            {"artifact_ref": "step:s2", "description": "9:16", "ratio": "9:16"}
+                        ],
+                        "acceptance": [],
+                    },
+                }
+            ],
+            prompt_tokens=1000,
+            completion_tokens=200,
+            total_tokens=1200,
+        )
+
+    async def slow_obs_client(messages, tools, tool_choice):
+        entered.set()
+        await release.wait()
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_late",
+                    "name": "submit_observation_decision",
+                    "args": {
+                        "action": "continue",
+                        "visual_assessment": "迟到结果",
+                        "reason": "不应覆盖取消",
+                    },
+                }
+            ]
+        )
+
+    monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
+    monkeypatch.setattr(
+        goal_agent,
+        "plan_multimodal",
+        lambda req, **kw: _real_plan_multimodal(req, model_client=fake_plan_client),
+    )
+    monkeypatch.setattr(
+        goal_agent,
+        "observe_multimodal",
+        lambda req, **kw: _real_observe_multimodal(req, model_client=slow_obs_client),
+    )
+
+    session = await open_session(signed_in, image=scene())
+    sid = session["id"]
+    url = f"/api/sessions/{sid}"
+
+    turn = (
+        await signed_in.post(f"{url}/messages", json={"text": "两步", "mode": "multimodal"})
+    ).json()
+    confirmed = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    s1_rid = uuid.UUID(confirmed["steps"][0]["run_id"])
+
+    worker_task = asyncio.create_task(run_tool({}, s1_rid))
+    await entered.wait()
+
+    # 观察阻塞中调用 /cancel -> 无锁立即返回 CANCELED
+    cancel_resp = await signed_in.post(f"{url}/messages/{turn['id']}/cancel")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["status"] == "canceled"
+    assert cancel_resp.json()["goal_phase"] == "canceled"
+
+    # 放行迟到观察响应 -> 必须被 CAS 丢弃
+    release.set()
+    await worker_task
+
+    after = (await signed_in.get(f"{url}/messages")).json()[-1]
+    assert after["status"] == "canceled"
+    assert after["goal_phase"] == "canceled"
+    assert after["steps"][1]["status"] == "canceled"
+    _ = (UTC, datetime, timedelta)

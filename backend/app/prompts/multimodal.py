@@ -81,8 +81,11 @@ MULTIMODAL_PLANNER_REPAIR = PromptSpec(
 
 MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
     id="multimodal.observer",
-    version="1.0.0",
-    description="Phase 2.2 中途视觉观察与决策提示词（continue / revise / reconfirm / stop）",
+    version="1.1.0",
+    description=(
+        "Phase 2.2 中途视觉观察与决策提示词"
+        "（continue / revise / reconfirm / stop 与批次编号说明）"
+    ),
     template=(
         "你是多模态图像编辑 Agent 的中途视觉观察模块。\n"
         "刚完成了一个编辑步骤，你需要结合用户原目标、当前步骤产出的真实图片、工具执行回执、"
@@ -92,9 +95,11 @@ MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
         "1. `continue`：当前步骤视觉结果与回执均符合阶段预期，直接按剩余计划继续执行。\n"
         "2. `revise`：当前步骤存在可修复的视觉瑕疵/回执告警，或需要微调后续步骤参数/引用。\n"
         "   - 必须在 `revised_steps` 中给出替换剩余未执行步骤的新步骤；\n"
+        "   - 新批次步骤编号前缀由 `<next_batch_prefix>` 给出"
+        "（如 `r2_`，依次为 `r2_1`、`r2_2`...）；\n"
         "   - 已成功步骤会保留，你可以通过 `step:<已完成步骤id>[:idx]` 引用历史有效产物；\n"
         "   - 若某项交付物的来源步骤发生变化，必须在 `deliverable_updates` 中使用原有 "
-        "`deliverable_id` 更新其 `artifact_ref`，并在 `ref_remap` 中给出旧引用到新引用的映射；\n"
+        "`deliverable_id` 更新其 `artifact_ref`（如 `step:r2_1`），并在 `ref_remap` 中给出映射；\n"
         "   - 不得删除用户原有交付目标、不得丢弃原有明确比例、不得削弱 `required=true` 验收标准；\n"
         "   - 严禁填写任何服务端隐藏参数。\n"
         "3. `reconfirm`：修复需要超出当前用户授权预算、或需要用户决定方向/确认大幅改动。\n"

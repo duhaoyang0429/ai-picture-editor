@@ -26,6 +26,7 @@ from app.services import assets
 from app.tools.context import UserActionRequired, flatten_session
 
 _STEP_REF_RE = re.compile(r"^step:(?P<step_id>[A-Za-z0-9_-]+)(?::(?P<index>\d+))?$")
+_LEGACY_REPLAN_ID_RE = re.compile(r"^r\d+$")
 
 
 @dataclass(frozen=True)
@@ -187,13 +188,14 @@ async def _resolve_step_artifact(
 
     target_step = active[target_idx]
     ancestors = transitive_ancestors(active, current_step["id"])
-    # 常规计划必须存在显式/传递 depends_on 依赖；重规划后缀（r*）允许引用重规划前已成功的前序步骤
-    is_post_replan_ref = (
-        str(current_step["id"]).startswith("r")
+    # 常规计划及多批次修订（r2_1、r3_1 等）必须存在显式/传递 depends_on 依赖；
+    # 仅向后兼容旧单次重规划（r1、r2）引用重规划前已成功的前序步骤。
+    is_legacy_post_replan_ref = (
+        bool(_LEGACY_REPLAN_ID_RE.match(str(current_step["id"])))
         and not str(target_step["id"]).startswith("r")
         and target_step.get("status") == "succeeded"
     )
-    if target_step["id"] not in ancestors and not is_post_replan_ref:
+    if target_step["id"] not in ancestors and not is_legacy_post_replan_ref:
         raise UserActionRequired(f"步骤 {target_step['id']} 不是当前步骤的依赖前驱，已停止执行。")
 
     if target_step.get("status") != "succeeded" or not target_step.get("run_id"):
