@@ -1039,8 +1039,32 @@ def _apply_verification_guardrails(
             if entry["status"] == "pass":
                 entry["status"] = "uncertain"
 
-        # 若 OCR 引擎未启用/不可用/异常，严禁模型在证据中声称 OCR 已通过
         acc_spec = acc_by_cid.get(cid)
+        bound_dids = [
+            str(x).strip()
+            for x in ((acc_spec or {}).get("deliverable_ids") or [])
+            if str(x).strip()
+        ]
+        if acc_spec is not None and bound_dids:
+            missing_bound = [did for did in bound_dids if did not in ref_dids]
+            if missing_bound:
+                structural_block = True
+                guardrail_notes.append(
+                    f"incomplete_criterion_evidence_coverage:{cid}:"
+                    f"missing={','.join(missing_bound)}"
+                )
+                covered_text = "、".join(ref_dids) if ref_dids else "无"
+                msg = (
+                    f"验收条目 {cid} 绑定交付物 {', '.join(bound_dids)}，"
+                    f"但验收结论仅提供了 {covered_text} 的证据，"
+                    f"缺少 {', '.join(missing_bound)} 的验收证据"
+                )
+                uncertain_points.append(msg)
+                override_reasons.append(msg)
+                if entry["status"] == "pass":
+                    entry["status"] = "uncertain"
+
+        # 若 OCR 引擎未启用/不可用/异常，严禁模型在证据中声称 OCR 已通过
         if acc_spec and str(acc_spec.get("check_by") or "") == "ocr" and entry["status"] == "pass":
             target_dids = (
                 ref_dids

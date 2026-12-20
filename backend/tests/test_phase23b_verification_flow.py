@@ -390,3 +390,47 @@ async def test_verifying_lease_expiry_recovery_and_exhaustion_to_human_review(
     assert after.phase == "needs_human_review"
     assert after.goal_achieved is False
     assert turn.status is RunStatus.SUCCEEDED
+
+
+async def test_canvas_snapshot_failure_never_falls_back_to_current_asset(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """canvas 快照创建失败时禁止静默回退，转人工复核并清空 resolved_asset_id。"""
+    db, turn, record, _ = _setup_ready_to_verify_fixture(monkeypatch)
+    st = load_goal_state(turn.goal_state)
+    assert st is not None
+    st.deliverables[0].artifact_ref = "canvas"
+    st.deliverables[0].resolved_asset_id = str(record.current_asset_id)
+    st.deliverables[0].status = "ready"
+    turn.goal_state = dump_goal_state(st, bump_version=False)
+
+    async def fake_create(*args, **kwargs):
+        raise RuntimeError("minio unavailable")
+
+    verifier_called = False
+
+    async def should_not_verify(messages, tools, tool_choice):
+        nonlocal verifier_called
+        verifier_called = True
+        raise AssertionError("快照失败时不应调用终验模型")
+
+    monkeypatch.setattr(goal_verify.assets, "create_from_bytes", fake_create)
+
+    out_turn = await goal_agent.advance_goal_turn(
+        db,  # type: ignore[arg-type]
+        turn,  # type: ignore[arg-type]
+        verifier_client=should_not_verify,
+    )
+    assert verifier_called is False
+    assert out_turn.status is RunStatus.SUCCEEDED
+    after = load_goal_state(out_turn.goal_state)
+    assert after is not None
+    assert after.phase == "needs_human_review"
+    assert after.goal_achieved is False
+    assert after.verification.latest_verdict == "uncertain"
+    assert "canvas_snapshot_failed" in after.verification.guardrail_notes
+    assert "画布导出快照生成失败" in after.verification.summary
+    assert "已转为人工复核" in out_turn.reply
+    # 绝不把 current_asset_id 或旧版成品当作验收产物
+    assert after.deliverables[0].resolved_asset_id is None
+    assert after.deliverables[0].status == "pending"

@@ -55,6 +55,10 @@ from app.tools.context import flatten_session
 logger = logging.getLogger(__name__)
 
 
+class CanvasSnapshotError(RuntimeError):
+    """画布导出渲染快照无法可靠落盘；禁止静默回退到可能不一致的 current_asset_id。"""
+
+
 def _deliverable_constraints_kwargs(deliv: DeliverableState) -> dict[str, Any]:
     expected_pixels = (
         (deliv.expected_width, deliv.expected_height)
@@ -127,7 +131,13 @@ async def _materialize_deliverables(
         if parsed.kind == "canvas":
             if record is not None:
                 if cached_canvas_bytes is None:
-                    cached_canvas_bytes = await flatten_session(session, record)
+                    try:
+                        cached_canvas_bytes = await flatten_session(session, record)
+                    except Exception as exc:
+                        logger.exception("渲染 canvas 终验快照失败 turn_id=%s", turn.id)
+                        raise CanvasSnapshotError(
+                            f"渲染当前画布导出快照失败：{exc}"
+                        ) from exc
                     try:
                         snap_asset = await assets.create_from_bytes(
                             session,
@@ -138,15 +148,11 @@ async def _materialize_deliverables(
                         )
                         await sessions.attach_assets(session, record, [snap_asset])
                         cached_canvas_asset_id = str(snap_asset.id)
-                    except Exception:
-                        logger.warning(
-                            "创建或挂载 canvas 终验快照失败，回退至 current_asset_id turn_id=%s",
-                            turn.id,
-                            exc_info=True,
-                        )
-                        cached_canvas_asset_id = (
-                            str(record.current_asset_id) if record.current_asset_id else None
-                        )
+                    except Exception as exc:
+                        logger.exception("创建或挂载 canvas 终验快照失败 turn_id=%s", turn.id)
+                        raise CanvasSnapshotError(
+                            f"创建画布导出快照资产失败：{exc}"
+                        ) from exc
                 if cached_canvas_asset_id:
                     canvas_snapshot_ids[deliv.deliverable_id] = cached_canvas_asset_id
                 items.append(
@@ -523,6 +529,7 @@ async def execute_verification_phase2_and_3(
 
     ver_res: VerificationResult | None = None
     ver_error: str | None = None
+    snapshot_error: str | None = None
     canvas_snapshot_ids: dict[str, str] = {}
 
     # --- Phase 2: 无锁加载真实交付物（含 canvas 导出级渲染快照）并调用独立验收模型 ---
@@ -559,6 +566,8 @@ async def execute_verification_phase2_and_3(
     except Exception as exc:
         logger.exception("最终多模态验收异常 turn_id=%s token=%s", turn_id, checkpoint_token)
         ver_error = str(exc)
+        if isinstance(exc, CanvasSnapshotError):
+            snapshot_error = str(exc)
 
     # --- Phase 3: 重锁 AgentRun + 严格 CAS 核验 ---
     try:
@@ -603,10 +612,27 @@ async def execute_verification_phase2_and_3(
             state.goal_achieved = False
             state.verification.latest_verdict = "uncertain"
             state.verification.goal_achieved = False
-            state.verification.summary = (
-                f"编辑步骤已完成，但最终验收模型调用失败（{ver_error or '服务暂不可用'}），"
-                "已转为人工复核，未计入目标达成。"
-            )
+            if snapshot_error is not None:
+                # 快照失败时绝不保留指向实时画布或旧版成品的 resolved_asset_id
+                for deliv in state.deliverables:
+                    try:
+                        parsed_deliv = parse_artifact_ref(deliv.artifact_ref)
+                    except ValueError:
+                        continue
+                    if parsed_deliv.kind == "canvas":
+                        deliv.resolved_asset_id = None
+                        deliv.status = "pending"
+                if "canvas_snapshot_failed" not in state.verification.guardrail_notes:
+                    state.verification.guardrail_notes.append("canvas_snapshot_failed")
+                state.verification.summary = (
+                    f"画布导出快照生成失败（{snapshot_error}），未完成最终验收，"
+                    "已转为人工复核（未计入目标达成）。"
+                )
+            else:
+                state.verification.summary = (
+                    f"编辑步骤已完成，但最终验收模型调用失败（{ver_error or '服务暂不可用'}），"
+                    "已转为人工复核，未计入目标达成。"
+                )
             state.verification.uncertain_points.append(state.verification.summary)
             turn.status = RunStatus.SUCCEEDED
             turn.reply = state.verification.summary

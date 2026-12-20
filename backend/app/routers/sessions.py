@@ -1,5 +1,6 @@
 import uuid
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from fastapi.responses import Response
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionDep
 from app.deps import CurrentUser
-from app.models import Asset, EditSession, User
+from app.models import AgentRun, Asset, EditSession, User
 from app.schemas.agent import ConfirmIn, MessageIn, TurnOut
 from app.schemas.asset import AssetOut
 from app.schemas.export import ExportIn
@@ -27,7 +28,13 @@ from app.services import agent as agent_service
 from app.services import assets as asset_service
 from app.services import exports, selections, sessions, tools
 from app.services.agent import CannotCancel, CannotConfirm, CannotRetry, TurnNotFound
-from app.services.exports import UnknownExportAsset
+from app.services.exports import (
+    DeliverableNotFound,
+    DeliverablesNotReady,
+    UnknownExportAsset,
+    deliverable_download,
+    pack_deliverables,
+)
 from app.services.selections import EmptySelection, StaleSelection
 from app.services.sessions import CannotRedo, CannotUndo, SessionNotFound
 from app.services.tools import InvalidParams
@@ -48,6 +55,15 @@ async def _load(session: AsyncSession, user: User, session_id: uuid.UUID) -> Edi
         return await sessions.get_for_user(session, session_id, user.id)
     except SessionNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "会话不存在") from exc
+
+
+async def _load_turn(
+    session: AsyncSession, record: EditSession, turn_id: uuid.UUID
+) -> AgentRun:
+    turn = await session.get(AgentRun, turn_id)
+    if turn is None or turn.session_id != record.id or turn.user_id != record.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "对话不存在")
+    return turn
 
 
 async def _detail(session: AsyncSession, record: EditSession) -> SessionDetailOut:
@@ -237,6 +253,50 @@ async def export_session(
         content=packed.data,
         media_type="application/zip",
         headers={"Content-Disposition": packed.disposition},
+    )
+
+
+@router.get("/{session_id}/messages/{turn_id}/deliverables/export")
+async def export_turn_deliverables(
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> Response:
+    record = await _load(session, user, session_id)
+    turn = await _load_turn(session, record, turn_id)
+    try:
+        packed = await pack_deliverables(session, record, turn)
+    except DeliverablesNotReady as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return Response(
+        content=packed.data,
+        media_type="application/zip",
+        headers={"Content-Disposition": packed.disposition},
+    )
+
+
+@router.get("/{session_id}/messages/{turn_id}/deliverables/{deliverable_id}")
+async def download_turn_deliverable(
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    deliverable_id: str,
+    user: CurrentUser,
+    session: SessionDep,
+) -> Response:
+    record = await _load(session, user, session_id)
+    turn = await _load_turn(session, record, turn_id)
+    try:
+        file = await deliverable_download(session, record.user_id, turn, deliverable_id)
+    except DeliverableNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "交付物不存在") from exc
+    except DeliverablesNotReady as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    disposition = f"attachment; filename*=UTF-8''{quote(file.filename)}"
+    return Response(
+        content=file.data,
+        media_type=file.content_type,
+        headers={"Content-Disposition": disposition},
     )
 
 

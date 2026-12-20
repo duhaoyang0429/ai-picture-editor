@@ -688,3 +688,129 @@ async def test_multi_deliverable_constraints_bind_per_deliverable_and_global_cle
     assert res.ocr_evidence[1]["expected_texts"] == ["星河"]
     assert res.ocr_evidence[0]["conflicts"] == []
     assert res.ocr_evidence[1]["conflicts"] == []
+
+
+async def test_criterion_bound_evidence_must_cover_all_bound_deliverables():
+    """验收标准绑定 d2 或 d1+d2 时，模型只给 d1 证据绝不能放行 pass。"""
+    d1 = DeliverableImageInput(
+        deliverable_id="d1",
+        artifact_ref="step:s1:0",
+        description="1:1 白底主图",
+        declared_ratio="1:1",
+        image_bytes=_png((512, 512)),
+        source_tool="generate_marketing",
+    )
+    d2 = DeliverableImageInput(
+        deliverable_id="d2",
+        artifact_ref="step:s1:1",
+        description="9:16 竖图",
+        declared_ratio="9:16",
+        image_bytes=_png((540, 960)),
+        source_tool="generate_marketing",
+    )
+
+    def _client(refs: list[str]):
+        async def _call(messages, tools, tool_choice):
+            return _verdict_resp(
+                {
+                    "verdict": "pass",
+                    "summary": "两张都达标。",
+                    "goal_direct_assessment": "满足目标。",
+                    "criteria_results": [
+                        {
+                            "criterion_id": "c1",
+                            "status": "pass",
+                            "evidence": "只核对了 d1",
+                            "deliverable_ids": refs,
+                        }
+                    ],
+                    "deliverable_assessments": [
+                        {"deliverable_id": "d1", "status": "pass", "evidence": "d1 正常"},
+                        {"deliverable_id": "d2", "status": "pass", "evidence": "d2 正常"},
+                    ],
+                }
+            )
+
+        return _call
+
+    # 1) 绑定 d2，但只提供 d1 证据 -> 拦截 pass
+    bound_d2 = [
+        {
+            "id": "c1",
+            "description": "9:16 竖图无白边",
+            "required": True,
+            "check_by": "visual",
+            "deliverable_ids": ["d2"],
+        }
+    ]
+    res_wrong_ref = await verify_multimodal(
+        VerificationRequest(
+            goal="导出 1:1 和 9:16 两张图",
+            deliverables=[d1, d2],
+            acceptance=bound_d2,
+        ),
+        model_client=_client(["d1"]),
+    )
+    assert res_wrong_ref.model_verdict == "pass"
+    assert res_wrong_ref.verdict != "pass"
+    assert res_wrong_ref.goal_achieved is False
+    assert res_wrong_ref.criteria_results[0]["status"] == "uncertain"
+    assert (
+        "incomplete_criterion_evidence_coverage:c1:missing=d2"
+        in res_wrong_ref.guardrail_notes
+    )
+    assert "缺少 d2 的验收证据" in res_wrong_ref.summary
+
+    # 2) 绑定 d1、d2，但只提供 d1 证据 -> 同样拦截
+    bound_both = [
+        {
+            "id": "c1",
+            "description": "两张图都符合各自比例",
+            "required": True,
+            "check_by": "metadata",
+            "deliverable_ids": ["d1", "d2"],
+        }
+    ]
+    res_partial = await verify_multimodal(
+        VerificationRequest(
+            goal="导出 1:1 和 9:16 两张图",
+            deliverables=[d1, d2],
+            acceptance=bound_both,
+        ),
+        model_client=_client(["d1"]),
+    )
+    assert res_partial.verdict != "pass"
+    assert res_partial.goal_achieved is False
+    assert (
+        "incomplete_criterion_evidence_coverage:c1:missing=d2"
+        in res_partial.guardrail_notes
+    )
+
+    # 3) 未提供任何交付物证据引用 -> 视为缺少全部绑定交付物证据
+    res_empty_refs = await verify_multimodal(
+        VerificationRequest(
+            goal="导出 1:1 和 9:16 两张图",
+            deliverables=[d1, d2],
+            acceptance=bound_d2,
+        ),
+        model_client=_client([]),
+    )
+    assert res_empty_refs.verdict != "pass"
+    assert "incomplete_criterion_evidence_coverage:c1:missing=d2" in res_empty_refs.guardrail_notes
+
+    # 4) 完整覆盖全部绑定交付物（绑定 d2 提供 d1+d2，或绑定 d1+d2 提供 d1+d2）-> 正常 pass
+    for acceptance in (bound_d2, bound_both):
+        res_ok = await verify_multimodal(
+            VerificationRequest(
+                goal="导出 1:1 和 9:16 两张图",
+                deliverables=[d1, d2],
+                acceptance=acceptance,
+            ),
+            model_client=_client(["d1", "d2"]),
+        )
+        assert res_ok.verdict == "pass"
+        assert res_ok.goal_achieved is True
+        assert not any(
+            n.startswith("incomplete_criterion_evidence_coverage:")
+            for n in res_ok.guardrail_notes
+        )

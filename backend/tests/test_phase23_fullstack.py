@@ -415,3 +415,143 @@ async def test_phase23_concurrent_cancel_during_verifying_fullstack(signed_in, m
         assert st.phase == "canceled"
         assert st.goal_achieved is False
         assert st.verification.rounds_completed == 0
+
+
+async def test_phase23_accepted_deliverables_keep_fixed_bytes_after_reedit_fullstack(
+    signed_in, monkeypatch
+):
+    """已验收资产设为画布后再次编辑：交付物下载/ZIP 仍为验收时固定字节，当前画布导出反映新编辑。"""
+    verified_hashes: list[str] = []
+
+    async def fake_plan(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_cr",
+                    "name": "submit_goal_plan",
+                    "args": {
+                        "action": "execute",
+                        "visual_observation": "1:1 商品原图。",
+                        "summary": "裁剪为 4:5 竖图。",
+                        "steps": [{"tool": "crop_canvas", "params": {"ratio": "4:5"}}],
+                        "deliverables": [
+                            {
+                                "deliverable_id": "d1",
+                                "artifact_ref": "canvas",
+                                "description": "4:5 裁剪成品",
+                                "ratio": "4:5",
+                            }
+                        ],
+                        "acceptance": [
+                            {
+                                "id": "c1",
+                                "description": "画幅为 4:5",
+                                "required": True,
+                                "check_by": "metadata",
+                                "deliverable_ids": ["d1"],
+                            }
+                        ],
+                    },
+                }
+            ]
+        )
+
+    async def spy_verify(req, **kw):
+        item = req.deliverables[0]
+        assert item.image_bytes is not None
+        verified_hashes.append(hashlib.sha256(item.image_bytes).hexdigest())
+
+        async def pass_client(messages, tools, tool_choice):
+            return MultimodalModelResponse(
+                tool_calls=[
+                    {
+                        "id": "call_v_ok",
+                        "name": "submit_verification_verdict",
+                        "args": {
+                            "verdict": "pass",
+                            "summary": "4:5 成品通过验收。",
+                            "goal_direct_assessment": "符合目标。",
+                            "criteria_results": [
+                                {
+                                    "criterion_id": "c1",
+                                    "status": "pass",
+                                    "evidence": "4:5 精确匹配",
+                                    "deliverable_ids": ["d1"],
+                                }
+                            ],
+                            "deliverable_assessments": [
+                                {"deliverable_id": "d1", "status": "pass", "evidence": "裁剪正常"}
+                            ],
+                        },
+                    }
+                ]
+            )
+
+        return await _real_verify(req, model_client=pass_client)
+
+    monkeypatch.setattr(
+        goal_agent, "plan_multimodal", lambda req, **kw: _real_plan(req, model_client=fake_plan)
+    )
+    monkeypatch.setattr(goal_verify, "verify_multimodal", spy_verify)
+
+    session = await open_session(signed_in, image=scene())
+    sid = session["id"]
+    url = f"/api/sessions/{sid}"
+
+    turn = (
+        await signed_in.post(
+            f"{url}/messages", json={"text": "把画布裁成 4:5", "mode": "multimodal"}
+        )
+    ).json()
+    # 尚未完成验收时不能下载交付物
+    not_ready = await signed_in.get(
+        f"{url}/messages/{turn['id']}/deliverables/export"
+    )
+    assert not_ready.status_code == 409
+
+    finished = (await signed_in.post(f"{url}/messages/{turn['id']}/confirm")).json()
+    assert finished["goal_phase"] == "completed"
+    assert finished["goal_achieved"] is True
+    snap_asset_id = finished["deliverables"][0]["resolved_asset_id"]
+    assert snap_asset_id is not None
+    expected_sha256 = verified_hashes[0]
+
+    # 1) 将已验收资产设为当前画布，再继续手动编辑
+    switched = (
+        await signed_in.patch(url, json={"current_asset_id": snap_asset_id})
+    ).json()
+    assert switched["current_asset_id"] == snap_asset_id
+    edited = await signed_in.post(
+        f"{url}/tools", json={"tool": "flip_layer", "params": {"direction": "horizontal"}}
+    )
+    assert edited.status_code == 202
+
+    # 2) 当前画布导出反映最新编辑（与验收快照字节不同）
+    canvas_zip = await signed_in.post(f"{url}/exports", json={})
+    assert canvas_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(canvas_zip.content), "r") as zf:
+        canvas_images = [n for n in zf.namelist() if n.startswith("images/")]
+        assert len(canvas_images) == 1
+        assert hashlib.sha256(zf.read(canvas_images[0])).hexdigest() != expected_sha256
+
+    # 3) 历史交付物 ZIP 仍导出验收时的固定字节
+    deliverable_zip = await signed_in.get(f"{url}/messages/{turn['id']}/deliverables/export")
+    assert deliverable_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(deliverable_zip.content), "r") as zf:
+        deliverable_images = [n for n in zf.namelist() if n.startswith("deliverables/")]
+        assert len(deliverable_images) == 1
+        assert hashlib.sha256(zf.read(deliverable_images[0])).hexdigest() == expected_sha256
+        manifest = __import__("json").loads(zf.read("manifest.json"))
+        assert manifest["goal_achieved"] is True
+        assert manifest["items"][0]["deliverable_id"] == "d1"
+        assert manifest["items"][0]["asset_id"] == snap_asset_id
+
+    # 4) 单张交付物下载同样是固定字节
+    single = await signed_in.get(f"{url}/messages/{turn['id']}/deliverables/d1")
+    assert single.status_code == 200
+    assert single.headers["content-type"].startswith("image/png")
+    assert hashlib.sha256(single.content).hexdigest() == expected_sha256
+
+    # 5) 不存在的交付物返回 404
+    missing = await signed_in.get(f"{url}/messages/{turn['id']}/deliverables/d9")
+    assert missing.status_code == 404

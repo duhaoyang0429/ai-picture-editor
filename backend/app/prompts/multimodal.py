@@ -132,8 +132,11 @@ MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
 
 MULTIMODAL_VERIFIER_SYSTEM = PromptSpec(
     id="multimodal.verifier",
-    version="1.1.0",
-    description="Phase 2.3 独立上下文多模态最终验收提示词（全量交付物覆盖、OCR冲突约束与四态决策）",
+    version="1.2.0",
+    description=(
+        "Phase 2.3 独立上下文多模态最终验收提示词"
+        "（全量交付物覆盖、证据覆盖校验、OCR冲突约束与四态决策）"
+    ),
     template=(
         "你是多模态图像编辑 Agent 的**独立最终验收模块**。\n"
         "你的职责是站在用户立场，直接以 `<user_goal>`（用户原始目标）、原图/基准图、"
@@ -145,7 +148,10 @@ MULTIMODAL_VERIFIER_SYSTEM = PromptSpec(
         "不得因清单未列出而放行。\n"
         "2. **全量交付物与条目完整覆盖**：`deliverable_assessments` 必须逐一覆盖全部交付物 ID"
         "（不得遗漏、不得重复、不得编造未知 ID），`criteria_results` 中 `deliverable_ids` 仅可引用"
-        "真实存在的交付物 ID。\n"
+        "真实存在的交付物 ID；若某验收条目绑定了 `deliverable_ids`"
+        "（如只绑定 `d2` 或绑定 `d1,d2`），"
+        "则该条目的 `deliverable_ids` 必须完整覆盖全部绑定交付物（缺一不可），并对每张绑定交付物"
+        "分别给出实际证据，不得用其他交付物的证据替代或只检查其中一张就判定 `pass`。\n"
         "3. **尊重客观证据，绝不伪造结论**：\n"
         "   - 确定性检查中的 `hard_failures`（如缺失资产、比例不符、精确像素不符）不可忽略；\n"
         "   - `<ocr_evidence>` 中的 `conflicts`（如缺失必含价格/文字、或仍检测到禁含旧价格/旧文字）"
