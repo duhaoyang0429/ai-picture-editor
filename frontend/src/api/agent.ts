@@ -1,5 +1,6 @@
-import { api } from '@/api/client'
+import { api, apiError } from '@/api/client'
 import type { RunStatus } from '@/api/runs'
+import { filenameFromDisposition, type DownloadFile } from '@/lib/download'
 
 export type AgentMode = 'legacy' | 'multimodal'
 
@@ -208,4 +209,41 @@ export const agentApi = {
     api.post<Turn>(`/sessions/${sessionId}/messages/${turnId}/cancel`),
   retry: (sessionId: string, turnId: string) =>
     api.post<Turn>(`/sessions/${sessionId}/messages/${turnId}/retry`),
+  downloadDeliverable: (
+    sessionId: string,
+    turnId: string,
+    deliverableId: string,
+  ): Promise<DownloadFile> =>
+    downloadDeliverable(sessionId, turnId, deliverableId),
+  exportDeliverables: (sessionId: string, turnId: string): Promise<DownloadFile> =>
+    exportDeliverables(sessionId, turnId),
+}
+
+async function downloadDeliverable(
+  sessionId: string,
+  turnId: string,
+  deliverableId: string,
+): Promise<DownloadFile> {
+  const response = await fetch(
+    `/api/sessions/${sessionId}/messages/${turnId}/deliverables/${encodeURIComponent(deliverableId)}`,
+  )
+  if (!response.ok) throw await apiError(response, '下载交付物失败')
+  return {
+    blob: await response.blob(),
+    filename: filenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      `${deliverableId}.png`,
+    ),
+  }
+}
+
+async function exportDeliverables(sessionId: string, turnId: string): Promise<DownloadFile> {
+  const response = await fetch(
+    `/api/sessions/${sessionId}/messages/${turnId}/deliverables/export`,
+  )
+  if (!response.ok) throw await apiError(response, '打包交付物失败')
+  return {
+    blob: await response.blob(),
+    filename: filenameFromDisposition(response.headers.get('Content-Disposition'), '交付物.zip'),
+  }
 }

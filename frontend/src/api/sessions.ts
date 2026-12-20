@@ -1,6 +1,7 @@
 import type { Asset } from '@/api/assets'
 import { api, apiError } from '@/api/client'
 import type { Run } from '@/api/runs'
+import { filenameFromDisposition, type DownloadFile } from '@/lib/download'
 
 export type LayerKind = 'image' | 'text' | 'shape'
 
@@ -104,10 +105,7 @@ export const ACTION_LABELS: Record<string, string> = {
   prepare_delivery_sizes: '投放尺寸',
 }
 
-export type ExportPack = {
-  blob: Blob
-  filename: string
-}
+export type ExportPack = DownloadFile
 
 export type Marker = { index: number; x: number; y: number }
 
@@ -150,13 +148,8 @@ async function downloadExport(id: string, asset_ids: string[]): Promise<ExportPa
     body: JSON.stringify({ asset_ids }),
   })
   if (!response.ok) throw await apiError(response, '打包失败')
-  return { blob: await response.blob(), filename: filenameOf(response.headers.get('Content-Disposition')) }
-}
-
-function filenameOf(header: string | null): string {
-  if (!header) return '物料.zip'
-  const encoded = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(header)
-  if (encoded) return decodeURIComponent(encoded[1])
-  const plain = /filename="?([^"]+)"?/i.exec(header)
-  return plain?.[1] ?? '物料.zip'
+  return {
+    blob: await response.blob(),
+    filename: filenameFromDisposition(response.headers.get('Content-Disposition'), '物料.zip'),
+  }
 }

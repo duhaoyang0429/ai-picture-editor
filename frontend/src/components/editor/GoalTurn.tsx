@@ -4,6 +4,7 @@ import type { PlanStep, Turn } from '@/api/agent'
 import Button from '@/components/ui/Button'
 import ProgressBar from '@/components/ui/ProgressBar'
 import { FirstConfirmCard, ReconfirmCard } from '@/components/editor/GoalConfirmCard'
+import GoalDeliverables from '@/components/editor/GoalDeliverables'
 import { usePlanActions } from '@/hooks/useAgent'
 import { useRun } from '@/hooks/useRun'
 import { GOAL_STEP_STATUS, describeObservation } from '@/lib/goal'
@@ -39,6 +40,7 @@ export default function GoalTurn({ turn, sessionId }: { turn: Turn; sessionId: s
       {showReconfirm && <ReconfirmCard turn={turn} actions={actions} />}
       {live && <GoalProgress turn={turn} />}
       {finished && !showConfirm && !showReconfirm && <FinalOutcome turn={turn} />}
+      {!showConfirm && <GoalDeliverables turn={turn} sessionId={sessionId} />}
 
       {!showConfirm && steps.length > 0 && <GoalSteps steps={steps} />}
       {!showConfirm && observations.length > 0 && (

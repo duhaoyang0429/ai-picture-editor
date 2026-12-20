@@ -168,6 +168,12 @@ async def test_multi_deliverable_fixed_bytes_after_reedit_and_missing_member_blo
     snap_b = by_id["d2"]["resolved_asset_id"]
     assert snap_a and snap_b and snap_a != snap_b
 
+    # Phase 3B 前端契约：resolved_asset_id 必须能在会话资产墙中解析到可预览 URL
+    detail = (await signed_in.get(url)).json()
+    assets_by_id = {asset["id"]: asset for asset in detail["assets"]}
+    assert snap_a in assets_by_id and snap_b in assets_by_id
+    assert assets_by_id[snap_a]["url"] and assets_by_id[snap_b]["url"]
+
     # 将已验收成品 A 设为画布后继续旋转与裁剪（真实执行工具），历史交付物字节不得改变
     switched = (await signed_in.patch(url, json={"current_asset_id": snap_a})).json()
     assert switched["current_asset_id"] == snap_a

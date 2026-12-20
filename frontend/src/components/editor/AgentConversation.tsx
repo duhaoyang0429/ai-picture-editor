@@ -31,23 +31,30 @@ export default function AgentConversation({
   const scroller = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const latest = turns.at(-1)
-  const pendingTurnId =
+  const hasDeliverables = (latest?.deliverables ?? []).some(
+    (item) => item.status !== 'superseded',
+  )
+  const focusTurnId =
     latest?.status === 'queued' &&
     (latest.goal_phase === 'awaiting_confirm' || latest.goal_phase === 'awaiting_reconfirm')
       ? latest.id
-      : null
+      : latest &&
+          (latest.goal_phase === 'completed' || latest.goal_phase === 'needs_human_review') &&
+          hasDeliverables
+        ? latest.id
+        : null
 
   useEffect(() => {
-    if (pendingTurnId) {
-      // 待确认卡片优先保证标题、问题说明与按钮完整出现在视口内
+    if (focusTurnId) {
+      // 待确认卡片与最终交付物优先保证从轮次顶部开始完整展示
       const target = scroller.current?.querySelector<HTMLElement>(
-        `[data-turn-id="${pendingTurnId}"]`,
+        `[data-turn-id="${focusTurnId}"]`,
       )
       target?.scrollIntoView({ block: 'start' })
       return
     }
     end.current?.scrollIntoView({ block: 'end' })
-  }, [turns.length, pendingTurnId])
+  }, [sessionId, turns.length, focusTurnId])
 
   if (isPending) {
     return <p className="text-faint min-h-0 flex-1 px-4 py-4 text-xs">加载中…</p>
