@@ -506,3 +506,336 @@ async def test_default_multimodal_client_never_silently_degrades_to_text():
             provider="dashscope",
             model="qwen-plus",
         )
+
+
+async def test_single_output_step_ref_and_zero_index_deduplicate_and_normalize():
+    # 单产出步骤同时声明 step:s1 与 step:s1:0 -> 归一化为同一引用并拦截重复
+    async def dup_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "商品图。",
+                "summary": "换背景。",
+                "steps": [{"tool": "replace_background", "params": {"prompt": "窗边"}}],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "图A"},
+                    {"artifact_ref": "step:s1:0", "description": "图B（同资产重复）"},
+                ],
+                "acceptance": [],
+            }
+        )
+
+    dup = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="换背景", canvas_summary="画幅 800×800", image_bytes=_sample_png()
+        ),
+        model_client=dup_client,
+    )
+    assert dup.action == "failed"
+    assert "重复引用 step:s1" in (dup.error or "")
+
+    # 单独声明 step:s1:0 时统一归一化为 step:s1
+    async def single_zero_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "商品图。",
+                "summary": "换背景。",
+                "steps": [{"tool": "replace_background", "params": {"prompt": "窗边"}}],
+                "deliverables": [{"artifact_ref": "step:s1:0", "description": "换背景成品"}],
+                "acceptance": [],
+            }
+        )
+
+    ok = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="换背景", canvas_summary="画幅 800×800", image_bytes=_sample_png()
+        ),
+        model_client=single_zero_client,
+    )
+    assert ok.action == "execute"
+    assert ok.deliverables == [
+        {"artifact_ref": "step:s1", "description": "换背景成品", "ratio": None}
+    ]
+
+
+async def test_wall_only_plan_cannot_declare_canvas_as_deliverable():
+    async def wall_canvas_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "白底耳机。",
+                "summary": "出白底主图并适配尺寸。",
+                "steps": [
+                    {"tool": "generate_marketing", "params": {"kind": "product", "count": 1}},
+                    {"tool": "prepare_delivery_sizes", "params": {"ratios": ["1:1", "4:5"]}},
+                ],
+                "deliverables": [{"artifact_ref": "canvas", "description": "画布"}],
+                "acceptance": [],
+            }
+        )
+
+    blocked = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="出白底主图和尺寸", canvas_summary="画幅 1080×1080", image_bytes=_sample_png()
+        ),
+        model_client=wall_canvas_client,
+    )
+    assert blocked.action == "failed"
+    assert "未修改画布" in (blocked.error or "")
+
+    # 若计划中包含画布修改步骤（如 crop_canvas），则允许交付 canvas
+    async def mixed_canvas_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "白底耳机。",
+                "summary": "先出主图，再裁剪原画布。",
+                "steps": [
+                    {"tool": "generate_marketing", "params": {"kind": "product", "count": 1}},
+                    {"tool": "crop_canvas", "params": {"ratio": "4:5"}},
+                ],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "1:1 主图", "ratio": "1:1"},
+                    {"artifact_ref": "canvas", "description": "4:5 画布", "ratio": "4:5"},
+                ],
+                "acceptance": [],
+            }
+        )
+
+    ok = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="出主图同时把画布裁成 4:5",
+            canvas_summary="画幅 1080×1080",
+            image_bytes=_sample_png(),
+        ),
+        model_client=mixed_canvas_client,
+    )
+    assert ok.action == "execute"
+    assert [d["artifact_ref"] for d in ok.deliverables] == ["step:s1", "canvas"]
+
+
+async def test_deliverables_static_ratio_consistency_and_runtime_deferral():
+    # prepare_delivery_sizes 按索引顺序对应 1:1 / 4:5 / 9:16，索引 1 错标为 9:16 必须拦截
+    async def wrong_ratio_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "白底耳机。",
+                "summary": "出三种尺寸。",
+                "steps": [
+                    {
+                        "tool": "prepare_delivery_sizes",
+                        "params": {"ratios": ["1:1", "4:5", "9:16"]},
+                    }
+                ],
+                "deliverables": [
+                    {"artifact_ref": "step:s1:0", "description": "方图", "ratio": "1:1"},
+                    {"artifact_ref": "step:s1:1", "description": "误标比例", "ratio": "9:16"},
+                    {"artifact_ref": "step:s1:2", "description": "长图", "ratio": "9:16"},
+                ],
+                "acceptance": [],
+            }
+        )
+
+    bad = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="出三种尺寸", canvas_summary="画幅 1080×1080", image_bytes=_sample_png()
+        ),
+        model_client=wrong_ratio_client,
+    )
+    assert bad.action == "failed"
+    assert "实际产出比例为 4:5" in (bad.error or "")
+
+    # expand_canvas 比例声明冲突同样拦截
+    async def wrong_expand_ratio(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "扩成 9:16。",
+                "steps": [{"tool": "expand_canvas", "params": {"ratio": "9:16"}}],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "竖图", "ratio": "4:5"}
+                ],
+                "acceptance": [],
+            }
+        )
+
+    bad_exp = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="扩成 9:16", canvas_summary="画幅 1080×1080", image_bytes=_sample_png()
+        ),
+        model_client=wrong_expand_ratio,
+    )
+    assert bad_exp.action == "failed"
+    assert "实际产出比例为 9:16" in (bad_exp.error or "")
+
+    # replace_background 无法静态确定比例，允许声明比例留给运行期验收
+    async def runtime_ratio_client(messages, tools, tool_choice):
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "换室内背景。",
+                "steps": [{"tool": "replace_background", "params": {"prompt": "窗边阳光"}}],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "方图", "ratio": "1:1"}
+                ],
+                "acceptance": [],
+            }
+        )
+
+    ok_rt = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="换室内背景", canvas_summary="画幅 1080×1080", image_bytes=_sample_png()
+        ),
+        model_client=runtime_ratio_client,
+    )
+    assert ok_rt.action == "execute"
+    assert ok_rt.deliverables[0]["ratio"] == "1:1"
+
+
+async def test_repair_isolates_first_plan_and_blocks_dropping_deliverables_or_acceptance():
+    repair_prompts: list[str] = []
+
+    # 场景 1：自修正时偷偷删除原本有效的交付物 step:s1 -> 被防漂移拦截，且修正请求含 <previous_plan>
+    calls_drop_deliv = 0
+
+    async def drop_deliverable_client(messages, tools, tool_choice):
+        nonlocal calls_drop_deliv
+        calls_drop_deliv += 1
+        if calls_drop_deliv == 1:
+            return _submit_response(
+                {
+                    "action": "execute",
+                    "visual_observation": "饮品图。",
+                    "summary": "先换背景再扩 9:16。",
+                    "steps": [
+                        {"tool": "replace_background", "params": {"prompt": "阳光窗边"}},
+                        {
+                            "tool": "expand_canvas",
+                            "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                        },
+                    ],
+                    "deliverables": [
+                        {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                        {"artifact_ref": "step:s2", "description": "错标比例", "ratio": "4:5"},
+                    ],
+                    "acceptance": [
+                        {
+                            "id": "c1",
+                            "description": "保持夏日室内阳光风格",
+                            "required": True,
+                            "check_by": "visual",
+                        }
+                    ],
+                }
+            )
+        repair_prompts.append(messages[-1]["content"][0]["text"])
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "只留 9:16。",
+                "steps": [
+                    {"tool": "replace_background", "params": {"prompt": "阳光窗边"}},
+                    {
+                        "tool": "expand_canvas",
+                        "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                    },
+                ],
+                # 删掉了原本有效的 step:s1！
+                "deliverables": [
+                    {"artifact_ref": "step:s2", "description": "9:16 壁纸", "ratio": "9:16"}
+                ],
+                "acceptance": [
+                    {
+                        "id": "c1",
+                        "description": "保持夏日室内阳光风格",
+                        "required": True,
+                        "check_by": "visual",
+                    }
+                ],
+            }
+        )
+
+    drop_deliv_res = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="方图和 9:16 两张", canvas_summary="画幅 1024×1024", image_bytes=_sample_png()
+        ),
+        model_client=drop_deliverable_client,
+    )
+    assert drop_deliv_res.action == "failed"
+    assert "删除了首版计划中原本有效的交付物" in (drop_deliv_res.error or "")
+    assert repair_prompts and "<previous_plan>" in repair_prompts[0]
+
+    # 场景 2：自修正时将 required=True 的必选验收标准删掉或降级为 required=False -> 被防漂移拦截
+    calls_drop_acc = 0
+
+    async def drop_acceptance_client(messages, tools, tool_choice):
+        nonlocal calls_drop_acc
+        calls_drop_acc += 1
+        if calls_drop_acc == 1:
+            return _submit_response(
+                {
+                    "action": "execute",
+                    "visual_observation": "饮品图。",
+                    "summary": "先换背景再扩 9:16。",
+                    "steps": [
+                        {"tool": "replace_background", "params": {"prompt": "阳光窗边"}},
+                        {
+                            "tool": "expand_canvas",
+                            "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                        },
+                    ],
+                    "deliverables": [
+                        {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                        {"artifact_ref": "step:s2", "description": "错标比例", "ratio": "4:5"},
+                    ],
+                    "acceptance": [
+                        {
+                            "id": "c1",
+                            "description": "保持夏日室内阳光风格",
+                            "required": True,
+                            "check_by": "visual",
+                        }
+                    ],
+                }
+            )
+        return _submit_response(
+            {
+                "action": "execute",
+                "visual_observation": "饮品图。",
+                "summary": "修正比例但降级验收。",
+                "steps": [
+                    {"tool": "replace_background", "params": {"prompt": "阳光窗边"}},
+                    {
+                        "tool": "expand_canvas",
+                        "params": {"ratio": "9:16", "artifact_ref": "step:s1"},
+                    },
+                ],
+                "deliverables": [
+                    {"artifact_ref": "step:s1", "description": "1:1 方图", "ratio": "1:1"},
+                    {"artifact_ref": "step:s2", "description": "9:16 壁纸", "ratio": "9:16"},
+                ],
+                # 悄悄把 required 降级为 False！
+                "acceptance": [
+                    {
+                        "id": "c1",
+                        "description": "保持夏日室内阳光风格",
+                        "required": False,
+                        "check_by": "visual",
+                    }
+                ],
+            }
+        )
+
+    drop_acc_res = await plan_multimodal(
+        MultimodalPlanRequest(
+            goal="方图和 9:16 两张", canvas_summary="画幅 1024×1024", image_bytes=_sample_png()
+        ),
+        model_client=drop_acceptance_client,
+    )
+    assert drop_acc_res.action == "failed"
+    assert "必选验收标准" in (drop_acc_res.error or "")

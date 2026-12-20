@@ -28,7 +28,8 @@ from app.agent.graph import PlanUsage
 from app.agent.isolation import _wrap_data
 from app.agent.llm import PlannerUnavailable
 from app.config import get_settings
-from app.layers import LayerDocument
+from app.edits.split import already_split
+from app.layers import LayerDocument, LayerKind
 from app.prompts import MULTIMODAL_PLANNER_REPAIR, MULTIMODAL_PLANNER_SYSTEM
 from app.ratios import Ratio
 from app.services import tools as tool_service
@@ -47,6 +48,26 @@ _CLOUD_IMAGE_TOOLS = frozenset(
         "replace_region",
         "split_layers",
         "promote_object_to_layer",
+    }
+)
+_ALWAYS_WALL_TOOLS = frozenset(
+    {"generate_marketing", "prepare_delivery_sizes", "generate_image", "batch_process"}
+)
+_ALWAYS_CANVAS_TOOLS = frozenset(
+    {
+        "crop_canvas",
+        "flip_layer",
+        "move_layer",
+        "reorder_layer",
+        "rotate_layer",
+        "scale_layer",
+        "set_layer_opacity",
+        "set_layer_text",
+        "set_layer_visible",
+        "split_layers",
+        "promote_object_to_layer",
+        "erase_region",
+        "replace_region",
     }
 )
 # 支持 OpenAI 兼容多模态 image_url 的已知提供方；纯文本提供方显式报错绝不静默降级
@@ -460,11 +481,199 @@ def _check_allowed_and_hidden(
                 )
 
 
+def _plan_can_mutate_canvas(
+    validated_steps: list[dict[str, Any]],
+    document: LayerDocument | None,
+) -> bool:
+    """判断计划中是否存在会修改画布的步骤；纯图片墙流程禁止将 canvas 声明为最终交付物。"""
+    layered = False
+    if document is not None:
+        layered = (
+            already_split(document)
+            or sum(1 for layer in document.layers if layer.kind is LayerKind.IMAGE) > 1
+        )
+    for step in validated_steps:
+        tool = step["tool"]
+        params = step.get("params") or {}
+        if tool in _ALWAYS_WALL_TOOLS:
+            continue
+        if tool in _ALWAYS_CANVAS_TOOLS:
+            if tool in {"split_layers", "promote_object_to_layer"}:
+                layered = True
+            return True
+        if params.get("artifact_ref") not in (None, "canvas"):
+            continue
+        if tool in {"remove_background", "adjust_image"}:
+            return True
+        if tool in {"expand_canvas", "upscale_image"} and not layered:
+            return True
+        if tool == "replace_background" and int(params.get("count") or 1) == 1 and not layered:
+            return True
+    return False
+
+
+def _known_step_output_ratio(target: dict[str, Any], index: int | None) -> str | None:
+    """能由步骤参数与索引静态确定比例的工具返回目标比例，其余留给运行期验收。"""
+    tool = target["tool"]
+    params = target.get("params") or {}
+    if tool == "prepare_delivery_sizes":
+        ratios = list(dict.fromkeys(params.get("ratios") or []))
+        idx = 0 if index is None else index
+        return str(ratios[idx]) if 0 <= idx < len(ratios) else None
+    if tool in {"generate_marketing", "generate_image", "expand_canvas"}:
+        ratio = params.get("ratio")
+        return str(ratio) if ratio else None
+    return None
+
+
+def _known_canvas_output_ratio(validated_steps: list[dict[str, Any]]) -> str | None:
+    for step in reversed(validated_steps):
+        tool = step["tool"]
+        params = step.get("params") or {}
+        if tool == "crop_canvas":
+            ratio = params.get("ratio")
+            return str(ratio) if ratio else None
+        if tool == "expand_canvas" and params.get("artifact_ref") in (None, "canvas"):
+            ratio = params.get("ratio")
+            return str(ratio) if ratio else None
+    return None
+
+
+def _validate_single_deliverable(
+    item: DeliverableSpec,
+    *,
+    by_id: dict[str, dict[str, Any]],
+    validated_steps: list[dict[str, Any]],
+    can_mutate_canvas: bool,
+) -> dict[str, Any]:
+    try:
+        parsed = parse_artifact_ref(item.artifact_ref)
+    except ValueError as exc:
+        raise plan_mod.PlanValidationError(
+            plan_mod.PlanIssue(
+                kind=plan_mod.IssueKind.INVALID_PARAMS,
+                message=f"交付物引用非法：{exc}",
+                invalid_fields=("deliverables",),
+            )
+        ) from exc
+
+    if parsed.kind == "original":
+        raise plan_mod.PlanValidationError(
+            plan_mod.PlanIssue(
+                kind=plan_mod.IssueKind.INVALID_PARAMS,
+                message="执行计划不能以未修改的 original 作为最终交付物。",
+                invalid_fields=("deliverables",),
+            )
+        )
+
+    canonical_ref = parsed.canonical
+    known_ratio: str | None = None
+
+    if parsed.kind == "canvas":
+        if not can_mutate_canvas:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        "当前计划仅产出图片墙资产且未修改画布，不允许将 canvas 声明为最终交付物，"
+                        "请改用对应步骤的 step:<id>[:idx] 引用。"
+                    ),
+                    invalid_fields=("deliverables",),
+                )
+            )
+        known_ratio = _known_canvas_output_ratio(validated_steps)
+    elif parsed.kind == "step":
+        assert parsed.step_id is not None
+        target_id = parsed.step_id
+        if target_id not in by_id and target_id.isdigit() and f"s{target_id}" in by_id:
+            target_id = f"s{target_id}"
+        target = by_id.get(target_id)
+        if target is None:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=f"交付物引用了不存在的步骤 {parsed.step_id}。",
+                    invalid_fields=("deliverables",),
+                )
+            )
+        if target["tool"] not in plan_mod._ARTIFACT_PRODUCERS:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"步骤 {target_id}（{target['tool']}）不会产出独立图片资产，"
+                        "若需交付修改后的画布请使用 canvas。"
+                    ),
+                    invalid_fields=("deliverables",),
+                )
+            )
+        expected = plan_mod._expected_artifact_count(target)
+        if expected == 1:
+            if parsed.index is not None and parsed.index >= 1:
+                raise plan_mod.PlanValidationError(
+                    plan_mod.PlanIssue(
+                        kind=plan_mod.IssueKind.INVALID_PARAMS,
+                        message=(
+                            f"步骤 {target_id} 预期产出 1 张图，交付物索引 {parsed.index} 越界。"
+                        ),
+                        invalid_fields=("deliverables",),
+                    )
+                )
+            # 单产出步骤的 step:s1 与 step:s1:0 指向同一资产，统一归一化为 step:s1 以便去重
+            canonical_ref = f"step:{target_id}"
+            known_ratio = _known_step_output_ratio(target, 0)
+        elif parsed.index is None:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"步骤 {target_id} 预期产出 {expected} 张图，"
+                        f"deliverables 必须使用 step:{target_id}:0 等带索引引用逐张声明。"
+                    ),
+                    invalid_fields=("deliverables",),
+                )
+            )
+        elif parsed.index >= expected:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"步骤 {target_id} 预期产出 {expected} 张图，"
+                        f"交付物索引 {parsed.index} 越界。"
+                    ),
+                    invalid_fields=("deliverables",),
+                )
+            )
+        else:
+            canonical_ref = f"step:{target_id}:{parsed.index}"
+            known_ratio = _known_step_output_ratio(target, parsed.index)
+
+    if item.ratio is not None and known_ratio is not None and item.ratio.value != known_ratio:
+        raise plan_mod.PlanValidationError(
+            plan_mod.PlanIssue(
+                kind=plan_mod.IssueKind.INVALID_PARAMS,
+                message=(
+                    f"交付物 {canonical_ref} 声明比例为 {item.ratio.value}，"
+                    f"但对应步骤实际产出比例为 {known_ratio}。"
+                ),
+                invalid_fields=("deliverables",),
+            )
+        )
+
+    return {
+        "artifact_ref": canonical_ref,
+        "description": item.description.strip(),
+        "ratio": item.ratio.value if item.ratio is not None else None,
+    }
+
+
 def _validate_deliverables(
     deliverables_in: Sequence[DeliverableSpec],
     validated_steps: list[dict[str, Any]],
+    *,
+    document: LayerDocument | None = None,
 ) -> list[dict[str, Any]]:
-    """校验显式最终交付物清单，复用 Phase 0 产物引用语法与产出数量校验。"""
+    """校验显式最终交付物清单：规范化去重、画布修改资格、静态比例一致性。"""
     if not deliverables_in:
         raise plan_mod.PlanValidationError(
             plan_mod.PlanIssue(
@@ -475,102 +684,57 @@ def _validate_deliverables(
         )
 
     by_id = {step["id"]: step for step in validated_steps}
+    can_mutate_canvas = _plan_can_mutate_canvas(validated_steps, document)
     normalized: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
 
     for item in deliverables_in:
-        try:
-            parsed = parse_artifact_ref(item.artifact_ref)
-        except ValueError as exc:
-            raise plan_mod.PlanValidationError(
-                plan_mod.PlanIssue(
-                    kind=plan_mod.IssueKind.INVALID_PARAMS,
-                    message=f"交付物引用非法：{exc}",
-                    invalid_fields=("deliverables",),
-                )
-            ) from exc
-
-        if parsed.kind == "original":
-            raise plan_mod.PlanValidationError(
-                plan_mod.PlanIssue(
-                    kind=plan_mod.IssueKind.INVALID_PARAMS,
-                    message="执行计划不能以未修改的 original 作为最终交付物。",
-                    invalid_fields=("deliverables",),
-                )
-            )
-
-        canonical_ref = parsed.canonical
-        if parsed.kind == "step":
-            assert parsed.step_id is not None
-            target_id = parsed.step_id
-            if target_id not in by_id and target_id.isdigit() and f"s{target_id}" in by_id:
-                target_id = f"s{target_id}"
-            target = by_id.get(target_id)
-            if target is None:
-                raise plan_mod.PlanValidationError(
-                    plan_mod.PlanIssue(
-                        kind=plan_mod.IssueKind.INVALID_PARAMS,
-                        message=f"交付物引用了不存在的步骤 {parsed.step_id}。",
-                        invalid_fields=("deliverables",),
-                    )
-                )
-            if target["tool"] not in plan_mod._ARTIFACT_PRODUCERS:
-                raise plan_mod.PlanValidationError(
-                    plan_mod.PlanIssue(
-                        kind=plan_mod.IssueKind.INVALID_PARAMS,
-                        message=(
-                            f"步骤 {target_id}（{target['tool']}）不会产出独立图片资产，"
-                            "若需交付修改后的画布请使用 canvas。"
-                        ),
-                        invalid_fields=("deliverables",),
-                    )
-                )
-            expected = plan_mod._expected_artifact_count(target)
-            if parsed.index is None:
-                if expected > 1:
-                    raise plan_mod.PlanValidationError(
-                        plan_mod.PlanIssue(
-                            kind=plan_mod.IssueKind.INVALID_PARAMS,
-                            message=(
-                                f"步骤 {target_id} 预期产出 {expected} 张图，"
-                                f"deliverables 必须使用 {target_id}:0 等带索引引用逐张声明。"
-                            ),
-                            invalid_fields=("deliverables",),
-                        )
-                    )
-                canonical_ref = f"step:{target_id}"
-            else:
-                if parsed.index >= expected:
-                    raise plan_mod.PlanValidationError(
-                        plan_mod.PlanIssue(
-                            kind=plan_mod.IssueKind.INVALID_PARAMS,
-                            message=(
-                                f"步骤 {target_id} 预期产出 {expected} 张图，"
-                                f"交付物索引 {parsed.index} 越界。"
-                            ),
-                            invalid_fields=("deliverables",),
-                        )
-                    )
-                canonical_ref = f"step:{target_id}:{parsed.index}"
-
-        if canonical_ref in seen_refs:
-            raise plan_mod.PlanValidationError(
-                plan_mod.PlanIssue(
-                    kind=plan_mod.IssueKind.INVALID_PARAMS,
-                    message=f"交付物清单存在重复引用 {canonical_ref}。",
-                    invalid_fields=("deliverables",),
-                )
-            )
-        seen_refs.add(canonical_ref)
-        normalized.append(
-            {
-                "artifact_ref": canonical_ref,
-                "description": item.description.strip(),
-                "ratio": item.ratio.value if item.ratio is not None else None,
-            }
+        entry = _validate_single_deliverable(
+            item,
+            by_id=by_id,
+            validated_steps=validated_steps,
+            can_mutate_canvas=can_mutate_canvas,
         )
+        ref = entry["artifact_ref"]
+        if ref in seen_refs:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=f"交付物清单存在重复引用 {ref}。",
+                    invalid_fields=("deliverables",),
+                )
+            )
+        seen_refs.add(ref)
+        normalized.append(entry)
 
     return normalized
+
+
+def _collect_valid_deliverables(
+    deliverables_in: Sequence[DeliverableSpec],
+    validated_steps: list[dict[str, Any]],
+    *,
+    document: LayerDocument | None = None,
+) -> list[dict[str, Any]]:
+    """提取首版计划中已合法的交付物（去重），供自修正防漂移核查保护不被删除。"""
+    by_id = {step["id"]: step for step in validated_steps}
+    can_mutate_canvas = _plan_can_mutate_canvas(validated_steps, document)
+    valid: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in deliverables_in:
+        try:
+            entry = _validate_single_deliverable(
+                item,
+                by_id=by_id,
+                validated_steps=validated_steps,
+                can_mutate_canvas=can_mutate_canvas,
+            )
+        except plan_mod.PlanValidationError:
+            continue
+        if entry["artifact_ref"] not in seen:
+            seen.add(entry["artifact_ref"])
+            valid.append(entry)
+    return valid
 
 
 def _attach_observation_metadata(
@@ -644,10 +808,39 @@ def _validate_execute_plan(
     _check_allowed_and_hidden(raw_plan.steps, allowed_names=allowed_names)
     core_steps = [{"tool": s.tool, "params": dict(s.params)} for s in raw_plan.steps]
     checked = plan_mod.validate(core_steps, document=request.document, goal=request.goal)
-    deliverables = _validate_deliverables(raw_plan.deliverables, checked)
+    deliverables = _validate_deliverables(
+        raw_plan.deliverables, checked, document=request.document
+    )
     enriched = _attach_observation_metadata(checked, raw_plan.steps)
     acceptance = [item.model_dump(mode="json") for item in raw_plan.acceptance]
     return enriched, deliverables, acceptance
+
+
+def _sanitize_plan_for_repair(raw_plan: RawGoalPlan) -> dict[str, Any]:
+    """脱敏首版结构化计划（移除服务端隐藏参数），作为外部隔离数据传给自修正调用。"""
+    sanitized_steps: list[dict[str, Any]] = []
+    for idx, step in enumerate(raw_plan.steps, start=1):
+        try:
+            hidden = set(spec_of(step.tool).agent_hidden)
+        except UnknownTool:
+            hidden = set()
+        visible_params = {k: v for k, v in step.params.items() if k not in hidden}
+        sanitized_steps.append(
+            {
+                "id": f"s{idx}",
+                "tool": step.tool,
+                "params": visible_params,
+                "observe_after": step.observe_after,
+                "observe_reason": step.observe_reason,
+            }
+        )
+    return {
+        "action": raw_plan.action,
+        "summary": raw_plan.summary,
+        "steps": sanitized_steps,
+        "deliverables": [d.model_dump(mode="json") for d in raw_plan.deliverables],
+        "acceptance": [a.model_dump(mode="json") for a in raw_plan.acceptance],
+    }
 
 
 def _check_repair_drift(
@@ -655,32 +848,77 @@ def _check_repair_drift(
     original_issue: plan_mod.PlanIssue,
     repaired_steps: list[dict[str, Any]],
     *,
+    original_valid_deliverables: Sequence[dict[str, Any]],
+    repaired_deliverables: Sequence[dict[str, Any]],
+    original_required_acceptance: Sequence[tuple[str, str]],
+    repaired_acceptance: Sequence[dict[str, Any]],
     document: LayerDocument | None,
     goal: str,
 ) -> str | None:
     if original_issue.step_index is not None and original_issue.tool is not None:
-        return reflection.check_plan_repair(
+        step_drift = reflection.check_plan_repair(
             original_steps, original_issue, repaired_steps, document, goal
         )
-    if "deliverables" in original_issue.invalid_fields and original_steps:
+        if step_drift is not None:
+            return step_drift
+    elif "deliverables" in original_issue.invalid_fields and original_steps:
         orig_sig = [(s["tool"], s.get("params") or {}) for s in original_steps]
         new_sig = [(s["tool"], s.get("params") or {}) for s in repaired_steps]
         if orig_sig != new_sig:
             return "修正交付物引用时擅自改动了已校验通过的步骤或参数，已停止执行。"
+
+    # 保护原计划中其他有效交付物不被悄悄删除
+    if original_valid_deliverables:
+        repaired_refs = {d["artifact_ref"] for d in repaired_deliverables}
+        if len(repaired_steps) == len(original_steps):
+            missing_refs = [
+                d["artifact_ref"]
+                for d in original_valid_deliverables
+                if d["artifact_ref"] not in repaired_refs
+            ]
+            if missing_refs:
+                return (
+                    f"自修正删除了首版计划中原本有效的交付物（{'、'.join(missing_refs)}），"
+                    "已停止执行。"
+                )
+        elif len(repaired_deliverables) < len(original_valid_deliverables):
+            return "自修正减少了首版计划中原本有效的交付物数量，已停止执行。"
+
+    # 保护原计划中全部 required=true 的验收标准不被删除、降级或篡改
+    if original_required_acceptance:
+        repaired_req = {
+            (str(a["check_by"]), str(a["description"]).strip())
+            for a in repaired_acceptance
+            if a.get("required")
+        }
+        missing_req = [
+            desc for pair in original_required_acceptance if pair not in repaired_req
+            for desc in (pair[1],)
+        ]
+        if missing_req:
+            return "自修正删除、降级或改动了首版计划中的必选验收标准，已停止执行。"
+
     return None
 
 
-def _build_repair_notice(goal: str, issue: plan_mod.PlanIssue) -> str:
+def _build_repair_notice(
+    goal: str, issue: plan_mod.PlanIssue, raw_plan: RawGoalPlan
+) -> str:
     where = (
         f"第 {issue.step_index + 1} 步（{issue.tool}）"
         if issue.step_index is not None and issue.tool
         else "、".join(issue.invalid_fields) or "计划结构"
+    )
+    sanitized = _sanitize_plan_for_repair(raw_plan)
+    previous_plan_block = _wrap_data(
+        "previous_plan", json.dumps(sanitized, ensure_ascii=False, indent=2)
     )
     return MULTIMODAL_PLANNER_REPAIR.render(
         goal=goal,
         where=where,
         params_json=json.dumps(issue.params, ensure_ascii=False),
         error=issue.message,
+        previous_plan_block=previous_plan_block,
     )
 
 
@@ -808,21 +1046,30 @@ async def plan_multimodal(
 
     # 仅在首次遇到可修正校验问题时允许单次自修正，且修正后必须重新做完整校验与防漂移检查
     assert original_issue is not None
-    # 若原问题仅在 deliverables，锁定已通过 plan.validate 的规范步骤用于防漂移对比
+    # 若原问题仅在 deliverables，锁定已通过 plan.validate 的规范步骤与有效交付物用于防漂移对比
     baseline_steps = original_core_steps
-    if "deliverables" in original_issue.invalid_fields:
-        try:
-            baseline_steps = plan_mod.validate(
-                original_core_steps, document=request.document, goal=request.goal
-            )
-        except Exception:
-            baseline_steps = original_core_steps
+    original_valid_deliverables: list[dict[str, Any]] = []
+    try:
+        validated_baseline = plan_mod.validate(
+            original_core_steps, document=request.document, goal=request.goal
+        )
+    except Exception:
+        validated_baseline = None
+    if validated_baseline is not None:
+        if "deliverables" in original_issue.invalid_fields:
+            baseline_steps = validated_baseline
+        original_valid_deliverables = _collect_valid_deliverables(
+            raw_plan.deliverables, validated_baseline, document=request.document
+        )
+    original_required_acceptance = [
+        (item.check_by, item.description.strip()) for item in raw_plan.acceptance if item.required
+    ]
 
     repair_messages = _build_messages(
         request,
         specs,
         image_data_url=image_data_url,
-        repair_body=_build_repair_notice(request.goal, original_issue),
+        repair_body=_build_repair_notice(request.goal, original_issue, raw_plan),
     )
     repair_attempts += 1
     second_resp = await client(repair_messages, tool_schema, tool_choice)
@@ -901,6 +1148,10 @@ async def plan_multimodal(
         baseline_steps,
         original_issue,
         repaired_enriched,
+        original_valid_deliverables=original_valid_deliverables,
+        repaired_deliverables=repaired_deliverables,
+        original_required_acceptance=original_required_acceptance,
+        repaired_acceptance=repaired_acceptance,
         document=request.document,
         goal=request.goal,
     )
