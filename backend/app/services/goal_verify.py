@@ -55,6 +55,20 @@ from app.tools.context import flatten_session
 logger = logging.getLogger(__name__)
 
 
+def _deliverable_constraints_kwargs(deliv: DeliverableState) -> dict[str, Any]:
+    expected_pixels = (
+        (deliv.expected_width, deliv.expected_height)
+        if deliv.expected_width is not None and deliv.expected_height is not None
+        else None
+    )
+    return {
+        "expected_pixels": expected_pixels,
+        "background_expectation": deliv.background,
+        "required_texts": tuple(deliv.required_texts),
+        "forbidden_texts": tuple(deliv.forbidden_texts),
+    }
+
+
 async def _materialize_deliverables(
     session: AsyncSession,
     turn: AgentRun,
@@ -95,6 +109,7 @@ async def _materialize_deliverables(
     cached_canvas_asset_id: str | None = None
 
     for deliv in state.deliverables:
+        constraints_kw = _deliverable_constraints_kwargs(deliv)
         try:
             parsed = parse_artifact_ref(deliv.artifact_ref)
         except ValueError:
@@ -104,6 +119,7 @@ async def _materialize_deliverables(
                     artifact_ref=deliv.artifact_ref,
                     description=deliv.description,
                     declared_ratio=deliv.ratio,
+                    **constraints_kw,
                 )
             )
             continue
@@ -120,8 +136,14 @@ async def _materialize_deliverables(
                             AssetKind.GENERATED,
                             AssetSource.TOOL,
                         )
+                        await sessions.attach_assets(session, record, [snap_asset])
                         cached_canvas_asset_id = str(snap_asset.id)
                     except Exception:
+                        logger.warning(
+                            "创建或挂载 canvas 终验快照失败，回退至 current_asset_id turn_id=%s",
+                            turn.id,
+                            exc_info=True,
+                        )
                         cached_canvas_asset_id = (
                             str(record.current_asset_id) if record.current_asset_id else None
                         )
@@ -138,6 +160,7 @@ async def _materialize_deliverables(
                         source_tool=last_canvas_step["tool"] if last_canvas_step else None,
                         receipt=last_canvas_receipt,
                         is_canvas_snapshot=True,
+                        **constraints_kw,
                     )
                 )
             else:
@@ -148,6 +171,7 @@ async def _materialize_deliverables(
                         description=deliv.description,
                         declared_ratio=deliv.ratio,
                         is_canvas_snapshot=True,
+                        **constraints_kw,
                     )
                 )
             continue
@@ -187,6 +211,7 @@ async def _materialize_deliverables(
                 source_tool=source_tool,
                 receipt=receipt,
                 is_canvas_snapshot=False,
+                **constraints_kw,
             )
         )
 
@@ -213,9 +238,12 @@ async def _materialize_deliverables(
         except Exception:
             baseline_image = None
 
-    # 第 2 轮复验时加载修复前初稿图用于对比（防越改越差）
+    # 仅在第 2 轮及以后（已执行过修复）加载修复前初稿图用于对比，避免 R1 补规划重复附同一张图
     initial_draft_images: list[tuple[str, bytes]] = []
-    if state.verification.initial_deliverables_snapshot:
+    if (
+        state.verification.repair_rounds_used >= 1
+        and state.verification.initial_deliverables_snapshot
+    ):
         for snap in state.verification.initial_deliverables_snapshot:
             aid = snap.get("resolved_asset_id")
             if not aid:
@@ -413,6 +441,7 @@ def _record_verification_round(
             "model_verdict": ver_res.model_verdict,
             "goal_achieved": ver_res.goal_achieved,
             "summary": ver_res.summary,
+            "model_summary": ver_res.model_summary,
             "goal_direct_assessment": ver_res.goal_direct_assessment,
             "criteria_results": list(ver_res.criteria_results),
             "deliverable_assessments": list(ver_res.deliverable_assessments),
@@ -424,6 +453,32 @@ def _record_verification_round(
             "at": utcnow_iso(now),
         }
     )
+
+
+def _sync_verification_override(
+    state: GoalState,
+    turn: AgentRun,
+    *,
+    verdict: Literal["pass", "repair", "reconfirm", "uncertain"],
+    summary: str,
+    guardrail_note: str | None = None,
+) -> None:
+    """服务端覆写终验判定后，同步更新 latest_verdict / goal_achieved / summary / history / reply."""
+    achieved = verdict == "pass"
+    state.goal_achieved = achieved
+    state.verification.latest_verdict = verdict
+    state.verification.goal_achieved = achieved
+    state.verification.summary = summary
+    if guardrail_note and guardrail_note not in state.verification.guardrail_notes:
+        state.verification.guardrail_notes.append(guardrail_note)
+    if state.verification.history:
+        last = state.verification.history[-1]
+        last["verdict"] = verdict
+        last["goal_achieved"] = achieved
+        last["summary"] = summary
+        if guardrail_note and guardrail_note not in last.get("guardrail_notes", []):
+            last.setdefault("guardrail_notes", []).append(guardrail_note)
+    turn.reply = summary
 
 
 def _repair_source_context(
@@ -495,6 +550,7 @@ async def execute_verification_phase2_and_3(
                 baseline_image=baseline_img,
                 initial_draft_images=draft_imgs,
                 verification_round=round_num,
+                post_auth_replan=post_auth_replan,
                 budget_hint=ver_ctx["budget_hint"],
                 next_batch_prefix=f"r{expected_plan_version + 1}_",
             ),
@@ -594,13 +650,16 @@ async def execute_verification_phase2_and_3(
                 pause_execution_clock(state, now=now)
                 release_all_pending_reservations(state)
                 state.phase = "needs_human_review"
-                state.goal_achieved = False
-                state.verification.latest_verdict = "uncertain"
-                state.verification.goal_achieved = False
-                state.verification.guardrail_notes.append("repair_rounds_exhausted")
                 turn.status = RunStatus.SUCCEEDED
-                turn.reply = (
-                    f"{ver_res.summary}（已达自动修复次数上限，请对比初稿与当前版人工复核。）"
+                _sync_verification_override(
+                    state,
+                    turn,
+                    verdict="uncertain",
+                    summary=(
+                        "已达自动修复次数上限，未再次自动修复，已转为人工复核（未计入目标达成）："
+                        f"{ver_res.summary}"
+                    ),
+                    guardrail_note="repair_rounds_exhausted",
                 )
                 goal_agent._save_turn(turn, steps, state, now=now)
                 await session.commit()
@@ -610,13 +669,16 @@ async def execute_verification_phase2_and_3(
                 pause_execution_clock(state, now=now)
                 release_all_pending_reservations(state)
                 state.phase = "needs_human_review"
-                state.goal_achieved = False
-                state.verification.latest_verdict = "uncertain"
-                state.verification.goal_achieved = False
-                state.verification.guardrail_notes.append("insufficient_vlm_for_reverification")
                 turn.status = RunStatus.SUCCEEDED
-                turn.reply = (
-                    f"{ver_res.summary}（剩余 VLM 硬额度不足以保障修复后复验，已转为人工复核。）"
+                _sync_verification_override(
+                    state,
+                    turn,
+                    verdict="uncertain",
+                    summary=(
+                        "剩余 VLM 硬额度不足以保障修复后复验，未启动自动修复，"
+                        f"已转为人工复核（未计入目标达成）：{ver_res.summary}"
+                    ),
+                    guardrail_note="insufficient_vlm_for_reverification",
                 )
                 goal_agent._save_turn(turn, steps, state, now=now)
                 await session.commit()
@@ -638,9 +700,14 @@ async def execute_verification_phase2_and_3(
                 pause_execution_clock(state, now=now)
                 release_all_pending_reservations(state)
                 state.phase = "needs_human_review"
-                state.goal_achieved = False
                 turn.status = RunStatus.SUCCEEDED
-                turn.reply = "用户已确认追加授权，但验收模型未输出可执行修复步骤，已转为人工复核。"
+                _sync_verification_override(
+                    state,
+                    turn,
+                    verdict="uncertain",
+                    summary="用户已确认追加授权，但验收模型未输出可执行修复步骤，已转为人工复核（未计入目标达成）。",
+                    guardrail_note="post_auth_replan_empty_repair_steps",
+                )
                 goal_agent._save_turn(turn, steps, state, now=now)
                 await session.commit()
                 return False
@@ -715,9 +782,17 @@ async def execute_verification_phase2_and_3(
             pause_execution_clock(state, now=now)
             release_all_pending_reservations(state)
             state.phase = "needs_human_review"
-            state.goal_achieved = False
             turn.status = RunStatus.SUCCEEDED
-            turn.reply = f"{ver_res.summary}（未给出可执行修复步骤，已转为人工复核。）"
+            _sync_verification_override(
+                state,
+                turn,
+                verdict="uncertain",
+                summary=(
+                    f"验收发现缺陷但未给出可执行修复步骤，已转为人工复核（未计入目标达成）："
+                    f"{ver_res.summary}"
+                ),
+                guardrail_note="missing_repair_steps",
+            )
             goal_agent._save_turn(turn, steps, state, now=now)
             await session.commit()
             return False
@@ -748,13 +823,16 @@ async def execute_verification_phase2_and_3(
             pause_execution_clock(state, now=now)
             release_all_pending_reservations(state)
             state.phase = "needs_human_review"
-            state.goal_achieved = False
-            state.verification.latest_verdict = "uncertain"
-            state.verification.goal_achieved = False
-            state.verification.guardrail_notes.append(f"repair_rejected:{outcome.status}")
             turn.status = RunStatus.SUCCEEDED
-            turn.reply = (
-                f"{ver_res.summary}（自动修复方案未通过校验：{outcome.reason}，已转人工复核。）"
+            _sync_verification_override(
+                state,
+                turn,
+                verdict="uncertain",
+                summary=(
+                    f"自动修复方案未通过服务端校验（{outcome.reason}），"
+                    f"已转为人工复核（未计入目标达成）：{ver_res.summary}"
+                ),
+                guardrail_note=f"repair_rejected:{outcome.status}",
             )
             goal_agent._save_turn(turn, steps, state, now=now)
             await session.commit()

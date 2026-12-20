@@ -10,17 +10,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import uuid
+import zipfile
 
 from PIL import Image
 
+from app import storage
 from app.agent.goal_state import load_goal_state
 from app.agent.multimodal_planner import MultimodalModelResponse
 from app.agent.multimodal_planner import plan_multimodal as _real_plan
 from app.agent.multimodal_verifier import verify_multimodal as _real_verify
 from app.db import SessionFactory
-from app.models import AgentRun
+from app.models import AgentRun, Asset
 from app.providers import get_image_provider
 from app.services import goal_agent, goal_verify
 from app.services.images import probe
@@ -57,9 +60,10 @@ async def _drive_until_pause_or_done(session_id: str, signed_in) -> dict:
 async def test_phase23_canvas_deliverable_uses_export_rendered_snapshot_fullstack(
     signed_in, monkeypatch
 ):
-    """canvas 交付物经 crop_canvas(4:5) 后，终验收到的是导出渲染 4:5 快照图而非旧原图。"""
+    """canvas 经 crop_canvas(4:5) 后，终验快照与下载、显式/默认 ZIP 导出哈希一致且归属会话。"""
     verified_dims: list[tuple[int, int]] = []
     verified_is_canvas_snap: list[bool] = []
+    verified_hashes: list[str] = []
 
     async def fake_plan(messages, tools, tool_choice):
         return MultimodalModelResponse(
@@ -99,6 +103,7 @@ async def test_phase23_canvas_deliverable_uses_export_rendered_snapshot_fullstac
         info = probe(item.image_bytes)
         verified_dims.append((info.width, info.height))
         verified_is_canvas_snap.append(item.is_canvas_snapshot)
+        verified_hashes.append(hashlib.sha256(item.image_bytes).hexdigest())
 
         async def pass_client(messages, tools, tool_choice):
             return MultimodalModelResponse(
@@ -146,7 +151,41 @@ async def test_phase23_canvas_deliverable_uses_export_rendered_snapshot_fullstac
     # 校验送去终验的图片真实为 4:5（而非未渲染的 1:1 原始底图）
     w, h = verified_dims[0]
     assert abs((w / h) - 0.8) < 0.02
-    assert finished["deliverables"][0]["resolved_asset_id"] != orig_asset_id
+    snap_asset_id = finished["deliverables"][0]["resolved_asset_id"]
+    assert snap_asset_id is not None and snap_asset_id != orig_asset_id
+    expected_sha256 = verified_hashes[0]
+
+    # 1) 单资产接口可访问，且 MinIO 原始对象哈希与终验快照字节完全一致
+    asset_resp = await signed_in.get(f"/api/assets/{snap_asset_id}")
+    assert asset_resp.status_code == 200
+    assert asset_resp.json()["width"] == w and asset_resp.json()["height"] == h
+    async with SessionFactory() as db:
+        db_asset = await db.get(Asset, uuid.UUID(snap_asset_id))
+        assert db_asset is not None
+        stored_bytes = await storage.get(db_asset.storage_key)
+    assert hashlib.sha256(stored_bytes).hexdigest() == expected_sha256
+
+    # 2) 会话图片墙已关联快照，显式指定 asset_ids=[snap_asset_id] ZIP 导出成功且文件哈希一致
+    detail = (await signed_in.get(url)).json()
+    assert any(a["id"] == snap_asset_id for a in detail["assets"])
+    zip_explicit = await signed_in.post(f"{url}/exports", json={"asset_ids": [snap_asset_id]})
+    assert zip_explicit.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zip_explicit.content), "r") as zf:
+        img_names = [n for n in zf.namelist() if n.startswith("images/")]
+        assert len(img_names) == 1
+        assert hashlib.sha256(zf.read(img_names[0])).hexdigest() == expected_sha256
+
+    # 3) 默认 ZIP 导出（asset_ids=[]）渲染的 canvas PNG 与终验快照字节哈希完全一致
+    zip_default = await signed_in.post(f"{url}/exports", json={"asset_ids": []})
+    assert zip_default.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zip_default.content), "r") as zf:
+        img_names = [n for n in zf.namelist() if n.startswith("images/")]
+        assert len(img_names) == 1
+        assert hashlib.sha256(zf.read(img_names[0])).hexdigest() == expected_sha256
+
+    # 4) 素材库中不泄漏为“未归入会话”孤儿资产
+    library = (await signed_in.get("/api/assets/library")).json()
+    assert all(group["session_id"] is not None for group in library)
 
 
 async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(

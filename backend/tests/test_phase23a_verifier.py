@@ -348,3 +348,343 @@ async def test_verifier_passes_cleanly_and_blocks_text_only_provider():
 
     with pytest.raises(MultimodalPlannerUnavailable):
         await verify_multimodal(req, provider="deepseek", model="deepseek-chat")
+
+
+async def test_ocr_conflict_blocks_hallucinated_pass_and_rewrites_summary():
+    """修复 1 & 3：OCR 检出旧价 ￥199 且缺失 ¥149 时，拦截模型误判 pass 并同步修正 summary。"""
+    req = VerificationRequest(
+        goal="把这张促销图里的价格 ¥199 改成 ¥149，商品和整体版式背景都不要变。",
+        deliverables=[
+            DeliverableImageInput(
+                deliverable_id="d1",
+                artifact_ref="step:s1",
+                description="价格修改后的促销图",
+                declared_ratio="1:1",
+                image_bytes=_png((1080, 1080)),
+                source_tool="replace_region",
+                required_texts=("¥149",),
+                forbidden_texts=("¥199",),
+            )
+        ],
+        acceptance=[
+            {
+                "id": "c1",
+                "description": "价格已改为 ¥149 且无旧价 ¥199",
+                "required": True,
+                "check_by": "ocr",
+                "deliverable_ids": ["d1"],
+                "expected_texts": ["¥149"],
+                "forbidden_texts": ["¥199"],
+            }
+        ],
+        verification_round=1,
+    )
+
+    async def hallucinating_pass_client(messages, tools, tool_choice):
+        return _verdict_resp(
+            {
+                "verdict": "pass",
+                "summary": "价格已改为 ¥149，全部达标。",
+                "goal_direct_assessment": "全部达标。",
+                "criteria_results": [
+                    {
+                        "criterion_id": "c1",
+                        "status": "pass",
+                        "evidence": "视觉上看价格是 ¥149",
+                        "deliverable_ids": ["d1"],
+                    }
+                ],
+                "deliverable_assessments": [
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "全部达标"}
+                ],
+            }
+        )
+
+    res = await verify_multimodal(
+        req,
+        model_client=hallucinating_pass_client,
+        ocr_fn=lambda b: OCRResult(status="ok", texts=["限时特惠￥199"]),
+    )
+    assert res.model_verdict == "pass"
+    assert res.verdict == "uncertain"
+    assert res.goal_achieved is False
+    assert res.ocr_evidence[0]["missing_texts"] == ["¥149"]
+    assert res.ocr_evidence[0]["present_forbidden_texts"] == ["¥199"]
+    assert any(n.startswith("blocked_pass_due_to_ocr_conflict:") for n in res.guardrail_notes)
+    # 摘要必须同步修正，绝不可残留“全部达标”矛盾文案，同时保留原始模型摘要用于审计
+    assert "全部达标" not in res.summary
+    assert "未计入目标达成" in res.summary
+    assert res.model_summary == "价格已改为 ¥149，全部达标。"
+    # 逐图与逐条结论同步降级为 fail，无内部自相矛盾
+    assert res.deliverable_assessments[0]["status"] == "fail"
+    assert res.criteria_results[0]["status"] == "fail"
+
+
+async def test_ocr_conflict_with_real_t10_original_image_if_present(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """若本机存在真实 T10 原图且 RapidOCR 可用，端到端复现真实 OCR 拦截模型误判 pass。"""
+    from pathlib import Path
+
+    t10_path = (
+        Path(__file__).resolve().parents[2]
+        / ".data"
+        / "goal-eval"
+        / "assets"
+        / "T10_price_poster.png"
+    )
+    if not t10_path.exists():
+        pytest.skip("本机无 .data/goal-eval/assets/T10_price_poster.png")
+
+    monkeypatch.setattr(get_settings(), "ocr_provider", "auto")
+    raw = t10_path.read_bytes()
+    ocr_probe = detect_text_with_status(raw)
+    if ocr_probe.status != "ok":
+        pytest.skip(f"当前环境 RapidOCR 不可用：{ocr_probe.status}")
+
+    req = VerificationRequest(
+        goal="把这张促销图里的价格 ¥199 改成 ¥149，商品和整体版式背景都不要变。",
+        deliverables=[
+            DeliverableImageInput(
+                deliverable_id="d1",
+                artifact_ref="step:s1",
+                description="修改价格后的促销图",
+                declared_ratio="1:1",
+                image_bytes=raw,
+                source_tool="replace_region",
+            )
+        ],
+        acceptance=[
+            {"id": "c1", "description": "价格显示 ¥149", "required": True, "check_by": "ocr"}
+        ],
+        verification_round=1,
+    )
+
+    async def hallucinating_pass_client(messages, tools, tool_choice):
+        return _verdict_resp(
+            {
+                "verdict": "pass",
+                "summary": "价格已改为 ¥149，全部达标。",
+                "goal_direct_assessment": "通过",
+                "criteria_results": [
+                    {"criterion_id": "c1", "status": "pass", "evidence": "看到 ¥149"}
+                ],
+                "deliverable_assessments": [
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "通过"}
+                ],
+            }
+        )
+
+    res = await verify_multimodal(req, model_client=hallucinating_pass_client)
+    assert res.verdict == "uncertain"
+    assert res.goal_achieved is False
+    assert any("199" in t for t in res.ocr_evidence[0]["texts"])
+    assert "¥149" in res.ocr_evidence[0]["missing_texts"]
+    assert "¥199" in res.ocr_evidence[0]["present_forbidden_texts"]
+    assert "全部达标" not in res.summary
+
+
+async def test_verifier_enforces_complete_deliverable_coverage_and_valid_references():
+    """修复 2：拒绝遗漏交付物、重复 ID、未知 ID、无效证据引用与 OCR 不可用伪造通过。"""
+    req = VerificationRequest(
+        goal="输出方图和 9:16 竖图两张夏日饮品图",
+        deliverables=[
+            DeliverableImageInput(
+                deliverable_id="d1",
+                artifact_ref="step:s1",
+                description="1:1 方图",
+                declared_ratio="1:1",
+                image_bytes=_png((512, 512)),
+                source_tool="replace_background",
+            ),
+            DeliverableImageInput(
+                deliverable_id="d2",
+                artifact_ref="step:s2",
+                description="9:16 竖图",
+                declared_ratio="9:16",
+                image_bytes=_png((540, 960)),
+                source_tool="expand_canvas",
+            ),
+        ],
+        acceptance=[
+            {
+                "id": "c1",
+                "description": "两张尺寸比例准确",
+                "required": True,
+                "check_by": "metadata",
+            }
+        ],
+        verification_round=1,
+    )
+
+    # Case A: 只输出 d1、遗漏 d2
+    async def only_d1_client(messages, tools, tool_choice):
+        return _verdict_resp(
+            {
+                "verdict": "pass",
+                "summary": "全部达标。",
+                "goal_direct_assessment": "达标",
+                "criteria_results": [
+                    {
+                        "criterion_id": "c1",
+                        "status": "pass",
+                        "evidence": "尺寸匹配",
+                        "deliverable_ids": ["d1", "d2"],
+                    }
+                ],
+                "deliverable_assessments": [
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "方图达标"}
+                ],
+            }
+        )
+
+    res_missing = await verify_multimodal(req, model_client=only_d1_client)
+    assert res_missing.verdict == "uncertain"
+    assert res_missing.goal_achieved is False
+    assert "missing_deliverable_assessment:d2" in res_missing.guardrail_notes
+    assert len(res_missing.deliverable_assessments) == 2
+    assert res_missing.deliverable_assessments[1]["deliverable_id"] == "d2"
+    assert res_missing.deliverable_assessments[1]["status"] == "uncertain"
+    assert "全部达标" not in res_missing.summary
+
+    # Case B: 重复 d1、未知 d9、无效 criteria deliverable_ids 引用 d99、未知条目 c9
+    async def bad_refs_client(messages, tools, tool_choice):
+        return _verdict_resp(
+            {
+                "verdict": "pass",
+                "summary": "全部达标。",
+                "goal_direct_assessment": "达标",
+                "criteria_results": [
+                    {
+                        "criterion_id": "c1",
+                        "status": "pass",
+                        "evidence": "ok",
+                        "deliverable_ids": ["d1", "d99"],
+                    },
+                    {
+                        "criterion_id": "c9",
+                        "status": "pass",
+                        "evidence": "编造条目",
+                        "deliverable_ids": ["d1"],
+                    },
+                ],
+                "deliverable_assessments": [
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "ok"},
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "dup"},
+                    {"deliverable_id": "d2", "status": "pass", "evidence": "ok"},
+                    {"deliverable_id": "d9", "status": "pass", "evidence": "ghost"},
+                ],
+            }
+        )
+
+    res_bad = await verify_multimodal(req, model_client=bad_refs_client)
+    assert res_bad.verdict == "uncertain"
+    assert res_bad.goal_achieved is False
+    assert "duplicate_deliverable_assessment:d1" in res_bad.guardrail_notes
+    assert "unknown_deliverable_assessment:d9" in res_bad.guardrail_notes
+    assert "unknown_criterion_id:c9" in res_bad.guardrail_notes
+    assert "invalid_criterion_deliverable_ref:c1:d99" in res_bad.guardrail_notes
+    assert {d["deliverable_id"] for d in res_bad.deliverable_assessments} == {"d1", "d2"}
+
+
+async def test_multi_deliverable_constraints_bind_per_deliverable_and_global_cleanly():
+    """修复 4：多尺寸/异背景/异文字任务按 deliverable_id 绑定，不把首个像素尺寸误套全部图。"""
+    goal = "做一张 800x800 白底方图和一张 9:16 铺满竖屏海报，都保留品牌词“星河”"
+    d1 = DeliverableImageInput(
+        deliverable_id="d1",
+        artifact_ref="step:s1",
+        description="白底主图",
+        declared_ratio="1:1",
+        image_bytes=_png((800, 800), (255, 255, 255, 255)),
+        source_tool="prepare_delivery_sizes",
+        expected_pixels=(800, 800),
+        background_expectation="white",
+        required_texts=("¥99",),
+    )
+    d2 = DeliverableImageInput(
+        deliverable_id="d2",
+        artifact_ref="step:s2",
+        description="9:16 铺满海报",
+        declared_ratio="9:16",
+        image_bytes=_png((540, 960), (120, 160, 200, 255)),
+        source_tool="expand_canvas",
+        background_expectation="full_bleed",
+    )
+    acceptance = [
+        {
+            "id": "c1",
+            "description": "d1 尺寸精确 800x800",
+            "required": True,
+            "check_by": "metadata",
+            "deliverable_ids": ["d1"],
+            "expected_width": 800,
+            "expected_height": 800,
+        },
+        {
+            "id": "c2",
+            "description": "全局保留品牌词星河",
+            "required": True,
+            "check_by": "ocr",
+            "deliverable_ids": [],
+            "expected_texts": ["星河"],
+        },
+    ]
+
+    # d1 精确匹配 800x800 + white；d2 保持 ratio_only (9:16) + full_bleed，不受 800x800 污染
+    chk1 = run_deterministic_check(d1, goal=goal, acceptance=acceptance, deliverable_count=2)
+    chk2 = run_deterministic_check(d2, goal=goal, acceptance=acceptance, deliverable_count=2)
+    assert chk1.size_precision == "exact_pixels"
+    assert chk1.expected_pixels == (800, 800)
+    assert chk1.background_expectation == "white"
+    assert chk1.hard_failures == []
+
+    assert chk2.size_precision == "ratio_only"
+    assert chk2.expected_pixels is None
+    assert chk2.background_expectation == "full_bleed"
+    assert chk2.hard_failures == []
+
+    # OCR 约束检查：d1 需含全局“星河”+专属“¥99”；d2 仅需含全局“星河”（不含 d1 专属“¥99”）
+    def fake_ocr(raw: bytes) -> OCRResult:
+        w, _ = Image.open(io.BytesIO(raw)).size
+        if w == 800:
+            return OCRResult(status="ok", texts=["星河", "￥99"])
+        return OCRResult(status="ok", texts=["星河"])
+
+    async def pass_both(messages, tools, tool_choice):
+        return _verdict_resp(
+            {
+                "verdict": "pass",
+                "summary": "两张交付物均按各自约束达标。",
+                "goal_direct_assessment": "完整满足。",
+                "criteria_results": [
+                    {
+                        "criterion_id": "c1",
+                        "status": "pass",
+                        "evidence": "800x800",
+                        "deliverable_ids": ["d1"],
+                    },
+                    {
+                        "criterion_id": "c2",
+                        "status": "pass",
+                        "evidence": "均识别到星河",
+                        "deliverable_ids": ["d1", "d2"],
+                    },
+                ],
+                "deliverable_assessments": [
+                    {"deliverable_id": "d1", "status": "pass", "evidence": "白底800x800达标"},
+                    {"deliverable_id": "d2", "status": "pass", "evidence": "9:16铺满达标"},
+                ],
+            }
+        )
+
+    res = await verify_multimodal(
+        VerificationRequest(goal=goal, deliverables=[d1, d2], acceptance=acceptance),
+        model_client=pass_both,
+        ocr_fn=fake_ocr,
+    )
+    assert res.verdict == "pass"
+    assert res.goal_achieved is True
+    assert set(res.ocr_evidence[0]["expected_texts"]) == {"¥99", "星河"}
+    assert res.ocr_evidence[1]["expected_texts"] == ["星河"]
+    assert res.ocr_evidence[0]["conflicts"] == []
+    assert res.ocr_evidence[1]["conflicts"] == []

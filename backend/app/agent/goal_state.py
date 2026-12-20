@@ -76,6 +76,11 @@ class DeliverableState(BaseModel):
     artifact_ref: str = Field(min_length=1, max_length=64)
     description: str = Field(min_length=1, max_length=120)
     ratio: str | None = None
+    expected_width: int | None = Field(default=None, ge=16, le=16384)
+    expected_height: int | None = Field(default=None, ge=16, le=16384)
+    background: Literal["transparent", "white", "full_bleed", "unspecified"] | None = None
+    required_texts: list[str] = Field(default_factory=list, max_length=12)
+    forbidden_texts: list[str] = Field(default_factory=list, max_length=12)
     status: Literal["pending", "ready", "superseded"] = "pending"
     resolved_asset_id: str | None = None
     history_refs: list[str] = Field(default_factory=list)

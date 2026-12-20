@@ -28,6 +28,7 @@ from app.agent.multimodal_planner import (
 )
 from app.agent.multimodal_verifier import verify_multimodal as _real_verify_multimodal
 from app.db import SessionFactory
+from app.edits.ocr import OCRResult
 from app.models import AgentRun, ToolRun
 from app.models.tool_run import RunStatus
 from app.providers import get_image_provider
@@ -45,28 +46,41 @@ def _png_bytes(size: tuple[int, int], color: tuple[int, int, int, int]) -> bytes
     return buf.getvalue()
 
 
-async def _pass_verify_client(messages, tools, tool_choice):
-    return MultimodalModelResponse(
-        tool_calls=[
-            {
-                "id": "call_ver_ok",
-                "name": "submit_verification_verdict",
-                "args": {
-                    "verdict": "pass",
-                    "summary": "全部交付物终验通过。",
-                    "goal_direct_assessment": "符合用户原始目标。",
-                    "criteria_results": [
-                        {"criterion_id": "c1", "status": "pass", "evidence": "核验通过"}
-                    ],
-                    "deliverable_assessments": [
-                        {"deliverable_id": "d1", "status": "pass", "evidence": "成品正常"}
-                    ],
-                },
-            }
-        ],
-        prompt_tokens=1500,
-        completion_tokens=150,
-        total_tokens=1650,
+def _make_pass_verify_client(deliverable_ids: tuple[str, ...] = ("d1",)):
+    async def _client(messages, tools, tool_choice):
+        return MultimodalModelResponse(
+            tool_calls=[
+                {
+                    "id": "call_ver_ok",
+                    "name": "submit_verification_verdict",
+                    "args": {
+                        "verdict": "pass",
+                        "summary": "全部交付物终验通过。",
+                        "goal_direct_assessment": "符合用户原始目标。",
+                        "criteria_results": [
+                            {"criterion_id": "c1", "status": "pass", "evidence": "核验通过"}
+                        ],
+                        "deliverable_assessments": [
+                            {"deliverable_id": did, "status": "pass", "evidence": "成品正常"}
+                            for did in deliverable_ids
+                        ],
+                    },
+                }
+            ],
+            prompt_tokens=1500,
+            completion_tokens=150,
+            total_tokens=1650,
+        )
+
+    return _client
+
+
+def _verify_all_pass(req, **kw):
+    dids = tuple(d.deliverable_id for d in req.deliverables)
+    return _real_verify_multimodal(
+        req,
+        model_client=_make_pass_verify_client(dids),
+        ocr_fn=lambda b: OCRResult(status="ok", texts=["¥149"]),
     )
 
 
@@ -133,11 +147,7 @@ async def test_phase22a_single_step_confirm_and_canvas_drift_fullstack(signed_in
         )
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
-    monkeypatch.setattr(
-        goal_verify,
-        "verify_multimodal",
-        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
-    )
+    monkeypatch.setattr(goal_verify, "verify_multimodal", _verify_all_pass)
     monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",
@@ -283,11 +293,7 @@ async def test_phase22bc_multibatch_revision_and_concurrent_cancel_fullstack(
         )
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
-    monkeypatch.setattr(
-        goal_verify,
-        "verify_multimodal",
-        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
-    )
+    monkeypatch.setattr(goal_verify, "verify_multimodal", _verify_all_pass)
     monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",
@@ -569,11 +575,7 @@ async def test_phase22_fullstack_canvas_corrupted_case2_reconfirm_replan_uses_pr
         )
 
     monkeypatch.setattr(get_image_provider(), "edit", fake_edit)
-    monkeypatch.setattr(
-        goal_verify,
-        "verify_multimodal",
-        lambda req, **kw: _real_verify_multimodal(req, model_client=_pass_verify_client),
-    )
+    monkeypatch.setattr(goal_verify, "verify_multimodal", _verify_all_pass)
     monkeypatch.setattr(
         goal_agent,
         "plan_multimodal",

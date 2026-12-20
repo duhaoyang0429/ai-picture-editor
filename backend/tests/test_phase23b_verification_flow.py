@@ -291,6 +291,14 @@ async def test_repair_blocked_when_no_vlm_budget_left_for_reverification(
     assert st.phase == "needs_human_review"
     assert st.goal_achieved is False
     assert "insufficient_vlm_for_reverification" in st.verification.guardrail_notes
+    # 修复 3：Phase 3 覆写终验结论后，summary / reply / history[-1] 必须完全同步一致
+    assert st.verification.latest_verdict == "uncertain"
+    assert st.verification.goal_achieved is False
+    assert st.verification.summary == out_turn.reply
+    assert "剩余 VLM 硬额度不足以保障修复后复验" in st.verification.summary
+    assert st.verification.history[-1]["verdict"] == "uncertain"
+    assert st.verification.history[-1]["goal_achieved"] is False
+    assert st.verification.history[-1]["summary"] == st.verification.summary
 
 
 async def test_concurrent_cancel_during_verifying_drops_late_verdict(

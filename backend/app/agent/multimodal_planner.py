@@ -88,6 +88,20 @@ class MultimodalPlanRequest:
     vision_max_edge: int = 768
 
 
+BackgroundExpectation = Literal["transparent", "white", "full_bleed", "unspecified"]
+
+
+def _clean_text_list(values: Sequence[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values or ():
+        cleaned = str(raw).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
 class DeliverableSpec(BaseModel):
     deliverable_id: str | None = Field(
         default=None,
@@ -101,6 +115,32 @@ class DeliverableSpec(BaseModel):
     )
     description: str = Field(min_length=1, max_length=120, description="该交付物的简短中文说明")
     ratio: Ratio | None = Field(default=None, description="可选目标比例")
+    expected_width: int | None = Field(
+        default=None,
+        ge=16,
+        le=16384,
+        description="可选精确目标宽度（像素），需与 expected_height 成对",
+    )
+    expected_height: int | None = Field(
+        default=None,
+        ge=16,
+        le=16384,
+        description="可选精确目标高度（像素），需与 expected_width 成对",
+    )
+    background: BackgroundExpectation | None = Field(
+        default=None,
+        description="可选该交付物专属背景要求：transparent / white / full_bleed / unspecified",
+    )
+    required_texts: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="可选该交付物必须出现的精确文字或价格列表（供 OCR 确定性核验）",
+    )
+    forbidden_texts: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="可选该交付物严禁残留的旧文字或旧价格列表（供 OCR 确定性核验）",
+    )
 
 
 class AcceptanceCriterion(BaseModel):
@@ -109,6 +149,24 @@ class AcceptanceCriterion(BaseModel):
     required: bool = Field(default=True, description="是否必须满足（含用户明确要求的视觉风格）")
     check_by: Literal["metadata", "ocr", "visual"] = Field(
         description="核验方式：metadata 尺寸比例透明度 / ocr 文字数字 / visual 主体构图氛围风格"
+    )
+    deliverable_ids: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="绑定的交付物编号列表（如 ['d1']）；为空表示全局约束，适用于全部交付物",
+    )
+    expected_width: int | None = Field(default=None, ge=16, le=16384)
+    expected_height: int | None = Field(default=None, ge=16, le=16384)
+    background: BackgroundExpectation | None = None
+    expected_texts: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="必须出现的精确文字或价格列表（供 OCR 确定性比对）",
+    )
+    forbidden_texts: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description="严禁再出现的旧文字或旧价格列表（供 OCR 确定性比对）",
     )
 
 
@@ -283,6 +341,33 @@ def _submit_plan_tool_schema(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:
                                     "artifact_ref": {"type": "string"},
                                     "description": {"type": "string"},
                                     "ratio": {"type": "string", "enum": ratio_values},
+                                    "expected_width": {
+                                        "type": "integer",
+                                        "minimum": 16,
+                                        "maximum": 16384,
+                                    },
+                                    "expected_height": {
+                                        "type": "integer",
+                                        "minimum": 16,
+                                        "maximum": 16384,
+                                    },
+                                    "background": {
+                                        "type": "string",
+                                        "enum": [
+                                            "transparent",
+                                            "white",
+                                            "full_bleed",
+                                            "unspecified",
+                                        ],
+                                    },
+                                    "required_texts": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "forbidden_texts": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
                                 },
                                 "required": ["artifact_ref", "description"],
                             },
@@ -298,6 +383,37 @@ def _submit_plan_tool_schema(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:
                                     "check_by": {
                                         "type": "string",
                                         "enum": ["metadata", "ocr", "visual"],
+                                    },
+                                    "deliverable_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string", "pattern": "^d\\d+$"},
+                                    },
+                                    "expected_width": {
+                                        "type": "integer",
+                                        "minimum": 16,
+                                        "maximum": 16384,
+                                    },
+                                    "expected_height": {
+                                        "type": "integer",
+                                        "minimum": 16,
+                                        "maximum": 16384,
+                                    },
+                                    "background": {
+                                        "type": "string",
+                                        "enum": [
+                                            "transparent",
+                                            "white",
+                                            "full_bleed",
+                                            "unspecified",
+                                        ],
+                                    },
+                                    "expected_texts": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "forbidden_texts": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
                                     },
                                 },
                                 "required": ["id", "description", "required", "check_by"],
@@ -717,11 +833,35 @@ def _validate_single_deliverable(
             )
         )
 
-    return {
+    if (item.expected_width is None) != (item.expected_height is None):
+        raise plan_mod.PlanValidationError(
+            plan_mod.PlanIssue(
+                kind=plan_mod.IssueKind.INVALID_PARAMS,
+                message=(
+                    f"交付物 {canonical_ref} 的 expected_width 与 expected_height "
+                    "必须同时指定或同时省略。"
+                ),
+                invalid_fields=("deliverables",),
+            )
+        )
+
+    out: dict[str, Any] = {
         "artifact_ref": canonical_ref,
         "description": item.description.strip(),
         "ratio": item.ratio.value if item.ratio is not None else None,
     }
+    if item.expected_width is not None and item.expected_height is not None:
+        out["expected_width"] = item.expected_width
+        out["expected_height"] = item.expected_height
+    if item.background is not None:
+        out["background"] = item.background
+    req_texts = _clean_text_list(item.required_texts)
+    if req_texts:
+        out["required_texts"] = req_texts
+    forb_texts = _clean_text_list(item.forbidden_texts)
+    if forb_texts:
+        out["forbidden_texts"] = forb_texts
+    return out
 
 
 def _validate_deliverables(
@@ -967,6 +1107,69 @@ def _extract_raw_plan(resp: MultimodalModelResponse) -> RawGoalPlan:
     return RawGoalPlan.model_validate(call.get("args") or {})
 
 
+def _validate_acceptance(
+    acceptance_in: Sequence[AcceptanceCriterion],
+    deliverables: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    valid_dids = {str(d["deliverable_id"]) for d in deliverables}
+    seen_cids: set[str] = set()
+    normalized: list[dict[str, Any]] = []
+    for item in acceptance_in:
+        if item.id in seen_cids:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=f"验收标准存在重复编号 {item.id}。",
+                    invalid_fields=("acceptance",),
+                )
+            )
+        seen_cids.add(item.id)
+        if (item.expected_width is None) != (item.expected_height is None):
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"验收标准 {item.id} 的 expected_width 与 expected_height "
+                        "必须同时指定或同时省略。"
+                    ),
+                    invalid_fields=("acceptance",),
+                )
+            )
+        bound_dids = _clean_text_list(item.deliverable_ids)
+        unknown_dids = [did for did in bound_dids if did not in valid_dids]
+        if unknown_dids:
+            raise plan_mod.PlanValidationError(
+                plan_mod.PlanIssue(
+                    kind=plan_mod.IssueKind.INVALID_PARAMS,
+                    message=(
+                        f"验收标准 {item.id} 绑定了不存在的交付物编号：{'、'.join(unknown_dids)}。"
+                    ),
+                    invalid_fields=("acceptance",),
+                )
+            )
+        dumped: dict[str, Any] = {
+            "id": item.id,
+            "description": item.description.strip(),
+            "required": item.required,
+            "check_by": item.check_by,
+        }
+        if bound_dids:
+            dumped["deliverable_ids"] = bound_dids
+        if item.expected_width is not None and item.expected_height is not None:
+            dumped["expected_width"] = item.expected_width
+            dumped["expected_height"] = item.expected_height
+        if item.background is not None:
+            dumped["background"] = item.background
+        exp_texts = _clean_text_list(item.expected_texts)
+        if exp_texts:
+            dumped["expected_texts"] = exp_texts
+        forb_texts = _clean_text_list(item.forbidden_texts)
+        if forb_texts:
+            dumped["forbidden_texts"] = forb_texts
+        normalized.append(dumped)
+    return normalized
+
+
 def _validate_execute_plan(
     raw_plan: RawGoalPlan,
     *,
@@ -988,7 +1191,7 @@ def _validate_execute_plan(
         raw_plan.deliverables, checked, document=request.document
     )
     enriched = _attach_observation_metadata(checked, raw_plan.steps)
-    acceptance = [item.model_dump(mode="json") for item in raw_plan.acceptance]
+    acceptance = _validate_acceptance(raw_plan.acceptance, deliverables)
     return enriched, deliverables, acceptance
 
 

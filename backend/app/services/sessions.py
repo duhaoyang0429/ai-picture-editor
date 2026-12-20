@@ -64,6 +64,16 @@ async def _attach(session: AsyncSession, record: EditSession, assets: Iterable[A
     return added
 
 
+async def attach_assets(
+    session: AsyncSession, record: EditSession, assets: Iterable[Asset]
+) -> int:
+    """将已创建资产关联到会话图片墙（不改动画布文档与修订号），保证下载与 ZIP 导出可访问。"""
+    added = await _attach(session, record, assets)
+    if added:
+        await session.flush()
+    return added
+
+
 async def _entry(session: AsyncSession, record: EditSession, seq: int) -> EditHistory | None:
     return await session.scalar(
         select(EditHistory).where(EditHistory.session_id == record.id, EditHistory.seq == seq)

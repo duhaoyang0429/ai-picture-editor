@@ -29,14 +29,22 @@ _MULTIMODAL_PLANNER_RULES = """你是多模态自主图像编辑 Agent 的规划
    - 仅当某中间生成式步骤的视觉质量直接影响后续步骤（例如换背景/出主图后再扩图或出多尺寸）时，
      才将其设为 `observe_after=true` 并用 `observe_reason` 说明需要核验的关键点。
 6. 显式交付物（`deliverables`）：
-   - `action="execute"` 时必须逐张列出全部最终交付物（`artifact_ref`、`description`、
-     可选 `ratio`）。
+   - `action="execute"` 时必须逐张列出全部最终交付物（`deliverable_id`、`artifact_ref`、
+     `description`、可选 `ratio`）。
+   - 多尺寸或差异化背景/文字任务中，务必将每张图专属的精确像素（`expected_width`/
+     `expected_height`）、背景要求（`background`：`transparent`/`white`/`full_bleed`）、
+     必含文字/价格（`required_texts`）与禁含旧文字/旧价格（`forbidden_texts`）绑定到具体交付物，
+     不要把单张尺寸混用到全部交付物。
    - 多比例或多候选步骤产出多张交付图时，必须用 `step:sN:0`、`step:sN:1` 逐张列出；
      仅修改画布文档而不新产出资产的步骤（如 `crop_canvas`、`rotate_layer`、
      `set_layer_text`）可交付 `"canvas"`。
 7. 验收标准（`acceptance`）：
    - 列出逐条可核验的标准（`id`: `c1`/`c2`...），拆分重要性 `required`（true/false）
      与核验方式 `check_by`（`metadata` 尺寸比例透明度、`ocr` 文字价格、`visual` 画面风格）。
+   - 若某条目仅针对特定交付物，须通过 `deliverable_ids` 显式绑定（如 `["d1"]`）；
+     留空 `[]` 表示适用于全部交付物的全局约束。
+   - 涉及价格、文案或指定字样修改时，在 `check_by="ocr"` 条目或对应交付物中结构化填写
+     `expected_texts`（如 `["¥149"]`）与 `forbidden_texts`（如 `["¥199"]`），供服务端确定性比对。
    - 用户明确提出的视觉风格、氛围或保真要求同样应标记为 `required=true`、`check_by="visual"`。
 8. 工具适用性边界：
    - `prepare_delivery_sizes` 仅做纯白留白（letterbox），只适合白底图；
@@ -48,8 +56,11 @@ _MULTIMODAL_PLANNER_RULES = """你是多模态自主图像编辑 Agent 的规划
 
 MULTIMODAL_PLANNER_SYSTEM = PromptSpec(
     id="multimodal.planner",
-    version="1.0.0",
-    description="Phase 2.1 多模态结构化规划器提示词（看图规划、交付物、验收标准与观察节点）",
+    version="1.1.0",
+    description=(
+        "Phase 2.1/2.3 多模态结构化规划器提示词"
+        "（看图规划、逐图结构化约束、交付物、验收标准与观察节点）"
+    ),
     template=_MULTIMODAL_PLANNER_RULES,
 )
 
@@ -121,8 +132,8 @@ MULTIMODAL_OBSERVER_SYSTEM = PromptSpec(
 
 MULTIMODAL_VERIFIER_SYSTEM = PromptSpec(
     id="multimodal.verifier",
-    version="1.0.0",
-    description="Phase 2.3 独立上下文多模态最终验收提示词（全量交付物、三层证据与四态决策）",
+    version="1.1.0",
+    description="Phase 2.3 独立上下文多模态最终验收提示词（全量交付物覆盖、OCR冲突约束与四态决策）",
     template=(
         "你是多模态图像编辑 Agent 的**独立最终验收模块**。\n"
         "你的职责是站在用户立场，直接以 `<user_goal>`（用户原始目标）、原图/基准图、"
@@ -132,10 +143,14 @@ MULTIMODAL_VERIFIER_SYSTEM = PromptSpec(
         "1. **独立视角，用户目标优先**：`<planner_acceptance_reference>` 仅作逐条打分清单；"
         "若规划器遗漏了 `<user_goal>` 中的明确要求，你仍必须直接按 `<user_goal>` 指出缺失，"
         "不得因清单未列出而放行。\n"
-        "2. **全量交付物覆盖**：必须逐张检查全部 `deliverables` 的真实图片与客观指标，"
-        "核对每张图的比例、构图、主体保真、风格一致、文字数字准确度与背景完整性。\n"
+        "2. **全量交付物与条目完整覆盖**：`deliverable_assessments` 必须逐一覆盖全部交付物 ID"
+        "（不得遗漏、不得重复、不得编造未知 ID），`criteria_results` 中 `deliverable_ids` 仅可引用"
+        "真实存在的交付物 ID。\n"
         "3. **尊重客观证据，绝不伪造结论**：\n"
         "   - 确定性检查中的 `hard_failures`（如缺失资产、比例不符、精确像素不符）不可忽略；\n"
+        "   - `<ocr_evidence>` 中的 `conflicts`（如缺失必含价格/文字、或仍检测到禁含旧价格/旧文字）"
+        "属于明确客观冲突，绝不可无视 OCR 冲突给出 `pass`，"
+        "应按轮次与预算选择 `repair`、`reconfirm` 或 `uncertain`；\n"
         "   - `anomaly_signals`（如 20% 以上透明度信号、铺满要求下出现白边等）必须结合"
         "用户目标（透明抠图 vs 白底主图 vs 铺满海报）与真实画面判断是否构成真实缺陷；\n"
         "   - 若 `<ocr_evidence>` 显示 `disabled` / `unavailable` / `error`，严禁声称 OCR 已通过，"
