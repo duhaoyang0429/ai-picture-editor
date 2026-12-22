@@ -198,7 +198,7 @@ export type Turn = {
 
 export const agentApi = {
   turns: (sessionId: string) => api.get<Turn[]>(`/sessions/${sessionId}/messages`),
-  send: (sessionId: string, text: string, mode: AgentMode = 'legacy') =>
+  send: (sessionId: string, text: string, mode: AgentMode = 'multimodal') =>
     api.post<Turn>(`/sessions/${sessionId}/messages`, { text, mode }),
   confirm: (sessionId: string, turnId: string, input?: ConfirmInput) =>
     api.post<Turn>(

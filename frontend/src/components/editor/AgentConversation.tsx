@@ -1,14 +1,14 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import type { AgentMode, PlanStep, StepStatus, Turn } from '@/api/agent'
+import type { PlanStep, StepStatus, Turn } from '@/api/agent'
 import { isTerminal } from '@/api/runs'
 import GoalTurn from '@/components/editor/GoalTurn'
 import Button from '@/components/ui/Button'
 import ProgressBar from '@/components/ui/ProgressBar'
 import { usePlanActions, useTurns } from '@/hooks/useAgent'
 import { useRun } from '@/hooks/useRun'
-import { isGoalTurn } from '@/lib/goal'
+import { AGENT_COPY, isGoalTurn } from '@/lib/goal'
 
 const STEP_LABEL: Record<StepStatus, string> = {
   pending: '等待中',
@@ -20,13 +20,7 @@ const STEP_LABEL: Record<StepStatus, string> = {
   canceled: '已取消',
 }
 
-export default function AgentConversation({
-  sessionId,
-  mode = 'multimodal',
-}: {
-  sessionId: string
-  mode?: AgentMode
-}) {
+export default function AgentConversation({ sessionId }: { sessionId: string }) {
   const { data: turns = [], isPending } = useTurns(sessionId)
   const scroller = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
@@ -63,9 +57,7 @@ export default function AgentConversation({
   if (turns.length === 0) {
     return (
       <p className="text-faint min-h-0 flex-1 px-4 py-4 text-xs leading-relaxed">
-        {mode === 'multimodal'
-          ? '描述最终想得到的效果，例如「做成 1:1 干净白底主图」。我会先给出方案，确认后自动修图并验收。'
-          : '用一句话说明要怎么改，例如「水平翻转」或「去背景再调亮一点」。多步计划会先列出再执行。'}
+        {AGENT_COPY.empty}
       </p>
     )
   }

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { agentApi, type AgentMode, type ConfirmInput, type Turn } from '@/api/agent'
+import { agentApi, type ConfirmInput, type Turn } from '@/api/agent'
 import { activityKey, useAgentActivity } from '@/stores/agentActivity'
 import { toast } from '@/stores/toasts'
 import { errorMessage } from '@/hooks/useAuth'
@@ -79,8 +79,8 @@ export function useTurns(sessionId: string) {
 export function useSendMessage(sessionId: string) {
   const refresh = useRefreshTurn(sessionId)
   return useMutation({
-    mutationFn: ({ text, mode }: { text: string; mode: AgentMode }) =>
-      agentApi.send(sessionId, text, mode),
+    mutationFn: ({ text }: { text: string }) =>
+      agentApi.send(sessionId, text, 'multimodal'),
     onSuccess: refresh,
   })
 }

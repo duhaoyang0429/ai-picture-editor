@@ -1,28 +1,10 @@
-import type {
-  AgentMode,
-  GoalObservation,
-  PendingReconfirm,
-  PlanStep,
-  Turn,
-} from '@/api/agent'
+import type { GoalObservation, PendingReconfirm, PlanStep, Turn } from '@/api/agent'
 import { toolLabel } from '@/lib/tools'
 
-export const MODE_COPY: Record<
-  AgentMode,
-  { label: string; hint: string; placeholder: string; busy: string }
-> = {
-  multimodal: {
-    label: '智能修图',
-    hint: '只描述最终想要的效果，自动拆解步骤并验收成品',
-    placeholder: '描述想达到的最终效果，例如：把这张图改成夏日窗边氛围，保留商品主体。回车发送',
-    busy: '正在理解图片…',
-  },
-  legacy: {
-    label: '指令编辑',
-    hint: '直接下达编辑指令，按步骤执行',
-    placeholder: '说明要怎么改，例如：去背景再水平翻转。回车发送',
-    busy: '思考中…',
-  },
+export const AGENT_COPY = {
+  placeholder: '描述你想要的效果，也可以先圈选需要修改的区域…… 回车发送',
+  busy: '正在理解图片…',
+  empty: '描述最终想得到的效果，例如「做成 1:1 干净白底主图」。我会先给出方案，确认后自动修图并验收。',
 }
 
 export function isGoalTurn(turn: Turn): boolean {
