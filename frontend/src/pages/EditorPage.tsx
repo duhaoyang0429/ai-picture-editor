@@ -5,18 +5,13 @@ import CanvasHint from '@/components/editor/CanvasHint'
 import CanvasStage from '@/components/editor/CanvasStage'
 import EditorToolbar from '@/components/editor/EditorToolbar'
 import ImageWall from '@/components/editor/ImageWall'
-import LayerPanel from '@/components/editor/LayerPanel'
 import SessionSidebar from '@/components/editor/SessionSidebar'
 import ProgressBar from '@/components/ui/ProgressBar'
 import { buttonClass } from '@/components/ui/buttonStyles'
-import { useMountTransition } from '@/hooks/useMountTransition'
 import { useSelection } from '@/hooks/useSelection'
 import { usePatchSession, useSession, useSessionTools } from '@/hooks/useSessions'
 import { ZOOM_STEP, useCanvasView } from '@/stores/canvasView'
 import { useEditorUi } from '@/stores/editorUi'
-
-// 与 index.css 的 slide-out 时长保持一致
-const PANEL_EXIT_MS = 200
 
 export default function EditorPage() {
   const { sessionId = '' } = useParams()
@@ -42,15 +37,10 @@ function Workspace({ sessionId }: { sessionId: string }) {
   const tools = useSessionTools(sessionId)
   const picking = useSelection(sessionId, session?.revision ?? 0)
 
-  const cropOpen = useEditorUi((state) => state.cropOpen)
   const compareOpen = useEditorUi((state) => state.compareOpen)
-  const panel = useEditorUi((state) => state.panel)
   const selectMode = useEditorUi((state) => state.selectMode)
-  const closeCrop = useEditorUi((state) => state.closeCrop)
   const setCompareOpen = useEditorUi((state) => state.setCompareOpen)
   const setSelectMode = useEditorUi((state) => state.setSelectMode)
-  const setPanel = useEditorUi((state) => state.setPanel)
-  const heldPanel = useMountTransition(panel, PANEL_EXIT_MS)
 
   const fit = useCanvasView((state) => state.fit)
   const stepZoom = useCanvasView((state) => state.stepZoom)
@@ -67,12 +57,10 @@ function Workspace({ sessionId }: { sessionId: string }) {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
         return
       }
-      // Esc 一次只收一层，先退临时模式，都退完了才关右侧面板
+      // Esc 先退临时模式
       if (event.key === 'Escape') {
-        if (cropOpen) closeCrop()
-        else if (compareOpen) setCompareOpen(false)
+        if (compareOpen) setCompareOpen(false)
         else if (selectMode) setSelectMode(null)
-        else if (panel) setPanel(null)
         return
       }
 
@@ -111,14 +99,10 @@ function Workspace({ sessionId }: { sessionId: string }) {
     session,
     tools,
     picking,
-    cropOpen,
     compareOpen,
     selectMode,
-    panel,
-    closeCrop,
     setCompareOpen,
     setSelectMode,
-    setPanel,
     fit,
     stepZoom,
     zoomTo,
@@ -135,65 +119,46 @@ function Workspace({ sessionId }: { sessionId: string }) {
   }
 
   return (
-    <>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <EditorToolbar
-          session={session}
-          tools={tools}
-          picking={picking}
-          onRename={(title) => patch.mutate({ title })}
+    <div className="flex min-w-0 flex-1 flex-col">
+      <EditorToolbar
+        session={session}
+        tools={tools}
+        picking={picking}
+        onRename={(title) => patch.mutate({ title })}
+      />
+      {tools.pending && (
+        <ProgressBar value={tools.pendingProgress} tone="brand" className="h-0.5 shrink-0" />
+      )}
+
+      <div className="relative min-h-0 min-w-0 flex-1">
+        <CanvasStage
+          document={session.document}
+          previous={session.previous_document}
+          urls={urls}
+          selection={picking.selection}
+          onPoint={picking.busy ? undefined : picking.addPoint}
+          onStroke={picking.busy ? undefined : picking.addStroke}
         />
-        {tools.pending && (
-          <ProgressBar value={tools.pendingProgress} tone="brand" className="h-0.5 shrink-0" />
-        )}
-
-        <div className="relative flex min-h-0 min-w-0 flex-1">
-          <div className="relative min-h-0 min-w-0 flex-1">
-            <CanvasStage
-              document={session.document}
-              previous={session.previous_document}
-              urls={urls}
-              selection={picking.selection}
-              onPoint={picking.busy ? undefined : picking.addPoint}
-              onStroke={picking.busy ? undefined : picking.addStroke}
-              onMove={(layer_id, x, y) => tools.invoke('move_layer', { layer_id, x, y })}
-              onScale={(layer_id, scale, x, y) =>
-                tools.invoke('scale_layer', { layer_id, scale_x: scale, scale_y: scale, x, y })
-              }
-              onEditText={(layer_id, text) => tools.invoke('set_layer_text', { layer_id, text })}
-            />
-            <CanvasHint
-              {...canvasHint({
-                busy: tools.busy,
-                pending: tools.pending,
-                stage: tools.pendingStage,
-                progress: tools.pendingProgress,
-                cropOpen,
-                compareOpen,
-                selectMode,
-                picking: picking.busy,
-              })}
-            />
-          </div>
-          {heldPanel && (
-            <div
-              className={`shadow-panel w-72 shrink-0 max-[960px]:absolute max-[960px]:inset-y-0 max-[960px]:right-0 max-[960px]:z-20 ${
-                heldPanel.exiting ? 'animate-slide-out' : 'animate-slide-in'
-              }`}
-            >
-              <LayerPanel session={session} tools={tools} panel={heldPanel.value} />
-            </div>
-          )}
-        </div>
-
-        <ImageWall
-          assets={session.assets}
-          currentId={session.current_asset_id}
-          disabled={patch.isPending || tools.busy}
-          onPick={(current_asset_id) => patch.mutate({ current_asset_id })}
+        <CanvasHint
+          {...canvasHint({
+            busy: tools.busy,
+            pending: tools.pending,
+            stage: tools.pendingStage,
+            progress: tools.pendingProgress,
+            compareOpen,
+            selectMode,
+            picking: picking.busy,
+          })}
         />
       </div>
-    </>
+
+      <ImageWall
+        assets={session.assets}
+        currentId={session.current_asset_id}
+        disabled={patch.isPending || tools.busy}
+        onPick={(current_asset_id) => patch.mutate({ current_asset_id })}
+      />
+    </div>
   )
 }
 
@@ -203,7 +168,6 @@ function canvasHint({
   pending,
   stage,
   progress,
-  cropOpen,
   compareOpen,
   selectMode,
   picking,
@@ -212,7 +176,6 @@ function canvasHint({
   pending: boolean
   stage: string
   progress: number
-  cropOpen: boolean
   compareOpen: boolean
   selectMode: 'point' | 'brush' | null
   picking: boolean
@@ -221,7 +184,6 @@ function canvasHint({
   if (busy) {
     return { mode: 'busy', text: pending ? `${stage || '处理中'} · ${progress}%` : '处理中' }
   }
-  if (cropOpen) return { mode: 'crop', text: '拖动裁剪框，点确定应用 · Esc 取消' }
   if (compareOpen) return { mode: 'compare', text: '拖动画布上的圆点对比上一版 · Esc 退出' }
   if (selectMode === 'point') {
     return picking
