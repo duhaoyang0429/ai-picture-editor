@@ -36,9 +36,7 @@ async def lease(run_id: uuid.UUID, ttl_seconds: int = 300) -> AsyncIterator[bool
     key = _lease_key(run_id)
     acquired_redis = False
     try:
-        acquired_redis = bool(
-            await events.redis_client().set(key, token, nx=True, ex=ttl_seconds)
-        )
+        acquired_redis = bool(await events.redis_client().set(key, token, nx=True, ex=ttl_seconds))
         if not acquired_redis:
             yield False
             return
@@ -46,9 +44,7 @@ async def lease(run_id: uuid.UUID, ttl_seconds: int = 300) -> AsyncIterator[bool
     finally:
         try:
             if acquired_redis:
-                await asyncio.shield(
-                    events.redis_client().eval(_RELEASE_LEASE_LUA, 1, key, token)
-                )
+                await asyncio.shield(events.redis_client().eval(_RELEASE_LEASE_LUA, 1, key, token))
         except Exception:
             pass
         finally:
@@ -75,9 +71,15 @@ async def create(
     session_id: uuid.UUID | None = None,
     *,
     commit: bool = True,
+    canvas_guard: dict | None = None,
 ) -> ToolRun:
     run = ToolRun(
-        user_id=user_id, session_id=session_id, tool=tool, params=params, stage="等待开始"
+        user_id=user_id,
+        session_id=session_id,
+        tool=tool,
+        params=params,
+        stage="等待开始",
+        canvas_guard=canvas_guard,
     )
     session.add(run)
     if commit:

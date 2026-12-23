@@ -88,6 +88,15 @@ export function reconfirmSuggestion(pending: PendingReconfirm): {
         : '确认后会重新制定修复方案并继续执行。',
     }
   }
+  if (pending.canvas_conflict === 'before_apply') {
+    return {
+      steps: [],
+      note: '采用会切回原任务的整张结果并继续后续步骤。这一步无需重新生成。保留当前画布则结束任务，图片墙中的候选仍可使用。',
+    }
+  }
+  if (pending.canvas_conflict === 'before_execution') {
+    return { steps: [], note: '继续会在当前画布和选区上执行这一步。请先核对图片和目标区域。' }
+  }
   if (pending.kind === 'canvas_changed') {
     return { steps: [], note: '确认后会基于最新画布继续执行剩余步骤。' }
   }

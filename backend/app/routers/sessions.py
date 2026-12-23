@@ -189,6 +189,7 @@ async def delete_selection(
     session_id: uuid.UUID, user: CurrentUser, session: SessionDep
 ) -> None:
     record = await _load(session, user, session_id)
+    await sessions.lock_canvas(session, record.id)
     await selections.clear(record.id)
 
 

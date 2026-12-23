@@ -46,7 +46,21 @@ async def require_session(session: AsyncSession, run: ToolRun) -> EditSession:
     if run.session_id is None:
         raise ToolError("此工具需要在编辑会话中使用")
     try:
-        return await sessions.load(session, run.session_id)
+        if not run.canvas_guard:
+            return await sessions.load(session, run.session_id)
+        from app.services import canvas_guard
+
+        record = await sessions.load_fresh(session, run.session_id)
+        if await canvas_guard.snapshot(record) != run.canvas_guard:
+            # 点名图层已经消失时，保留旧 Agent 的缺层重规划入口。此处仍未调用工具。
+            layer_id = run.params.get("layer_id")
+            if layer_id and not any(
+                layer_id in (layer["id"], layer["name"]) for layer in record.document["layers"]
+            ):
+                raise TargetLayerMissing(f"图层不存在：{layer_id}")
+            run.result = {"canvas_conflict": "before_execution"}
+            raise UserActionRequired("排队期间画布或选区已变化，未执行本次操作。")
+        return record
     except sessions.SessionNotFound as exc:
         raise ToolError("会话不存在") from exc
 

@@ -18,7 +18,7 @@ from app.prompts import (
     IMAGE_REPLACE_REGION_WHOLE_OPAQUE,
 )
 from app.providers import EditRequest, get_image_provider
-from app.services import assets, runs, selections
+from app.services import assets, runs
 from app.tools.artifacts import resolve_source
 from app.tools.base import HIDDEN_MASK, ArtifactRef, LayerRef, MaskRef, ToolSpec
 from app.tools.context import ToolError, UserActionRequired, document_of, require_session
@@ -142,7 +142,10 @@ async def _edit_region(
         return {"asset_ids": [str(asset.id)]}
 
     document = document_of(record)
-    mask = await selection_mask(session, record, run.params.get("mask_asset_id"))
+    mask_id = run.params.get("mask_asset_id") or (run.canvas_guard or {}).get("mask_asset_id")
+    mask = (
+        await selection_mask(session, record, mask_id) if mask_id or not run.canvas_guard else None
+    )
     layer = _target(document, run.params.get("layer_id"), mask)
 
     await runs.report(session, run, 20, "读取图层")
@@ -163,7 +166,6 @@ async def _edit_region(
     )[0]
     await runs.report(session, run, 85, "合并结果")
     output = apply_masked(source, edited, local_mask)
-    await selections.clear(record.id)
     return await write_layer_image(session, run, record, layer.id, output, AssetKind.GENERATED)
 
 

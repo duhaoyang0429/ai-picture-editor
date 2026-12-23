@@ -41,6 +41,18 @@ async def clear(session_id: uuid.UUID) -> None:
     await events.redis_client().delete(_key(session_id))
 
 
+async def clear_consumed(session_id: uuid.UUID, mask_id: str) -> None:
+    """只清除本次使用的遮罩，不能删掉已在同一会话中重画的选区。"""
+    await events.redis_client().eval(
+        "local v=redis.call('get',KEYS[1]); "
+        "if v and cjson.decode(v).mask_asset_id==ARGV[1] then "
+        "return redis.call('del',KEYS[1]) end; return 0",
+        1,
+        _key(session_id),
+        mask_id,
+    )
+
+
 async def save(session_id: uuid.UUID, payload: dict) -> None:
     await events.redis_client().set(_key(session_id), json.dumps(payload), ex=TTL)
 
@@ -114,6 +126,11 @@ async def _store(
         "mask_asset_id": str(asset.id),
         "markers": markers,
     }
+    # 上传期间画布可能已被提交。和写回共用同一把短锁，避免新选区落在旧版本上。
+    from app.services import sessions
+
+    live = await sessions.lock_canvas(session, record.id)
+    _guard(live, revision)
     await save(record.id, payload)
     return payload
 

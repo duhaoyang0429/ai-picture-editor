@@ -29,7 +29,7 @@ from app.models.asset import Asset, AssetKind, AssetSource
 from app.models.tool_run import ToolRun
 from app.prompts import IMAGE_RECONSTRUCT_HOLE
 from app.providers import EditRequest, get_image_provider
-from app.services import assets, runs, selections
+from app.services import assets, runs
 from app.tools.base import HIDDEN_MASK, MaskRef, ToolSpec
 from app.tools.context import UserActionRequired, document_of, flatten_session, require_session
 from app.tools.target import require_selection
@@ -94,7 +94,6 @@ async def split_layers_exec(session: AsyncSession, run: ToolRun) -> dict:
         texts=texts,
         subject_hash=mask_hash(mask),
     )
-    await selections.clear(record.id)
     return {
         "document": next_document.model_dump(mode="json"),
         "asset_ids": [str(background_asset.id), str(subject_asset.id)],
@@ -107,7 +106,10 @@ async def promote_object_exec(session: AsyncSession, run: ToolRun) -> dict:
     if run.params.get("revision") not in (None, record.revision):
         raise UserActionRequired("选区已过期，请重新选择")
     mask = await require_selection(
-        session, record, run.params.get("mask_asset_id"), "请先点选或涂抹要拆出的物体"
+        session,
+        record,
+        run.params.get("mask_asset_id") or (run.canvas_guard or {}).get("mask_asset_id"),
+        "请先点选或涂抹要拆出的物体",
     )
 
     key = mask_hash(mask)
@@ -157,7 +159,6 @@ async def promote_object_exec(session: AsyncSession, run: ToolRun) -> dict:
 
     if name:
         next_document.layers[-1].name = name
-    await selections.clear(record.id)
     return {
         "document": next_document.model_dump(mode="json"),
         "asset_ids": [str(asset.id) for asset in created],

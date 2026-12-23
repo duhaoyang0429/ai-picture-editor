@@ -136,6 +136,7 @@ export function ReconfirmCard({ turn, actions }: { turn: Turn; actions: PlanActi
   const confirming = actions.confirmingTurnId === turn.id
   const canceling = actions.cancelingTurnId === turn.id
   const busy = confirming || canceling
+  const hasResult = pending.canvas_conflict === 'before_apply'
   const suggestion = reconfirmSuggestion(pending)
   const quota = extraQuota(pending)
   const issue = (pending.reason || turn.reply || '').trim()
@@ -199,10 +200,10 @@ export function ReconfirmCard({ turn, actions }: { turn: Turn; actions: PlanActi
 
       <div className="flex gap-1.5">
         <Button variant="solid" size="sm" disabled={busy} onClick={confirm}>
-          {confirming ? '正在继续…' : '同意并继续'}
+          {confirming ? '正在继续…' : hasResult ? '采用结果并继续' : '同意并继续'}
         </Button>
         <Button variant="outline" size="sm" disabled={canceling} onClick={() => actions.cancel(turn.id)}>
-          {canceling ? '取消中…' : '取消任务'}
+          {canceling ? '取消中…' : hasResult ? '保留当前画布并结束' : '取消任务'}
         </Button>
       </div>
       {confirming && (

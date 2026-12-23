@@ -410,6 +410,10 @@ async def continue_plan(
         await session.commit()
         return
 
+    if (run.result or {}).get("canvas_conflict") == "before_apply":
+        step["status"] = plan_mod.FAILED
+        await _stop_on_failure(session, turn, steps, "画布已变化，结果未自动应用，请核对图片墙。")
+        return
     if run.status is RunStatus.FAILED:
         await _reflect(session, turn, run, failure_kind)
         return
@@ -824,6 +828,12 @@ async def _advance(session: AsyncSession, turn: AgentRun) -> AgentRun:
             await session.refresh(turn)
             return turn
 
+        if (run.result or {}).get("canvas_conflict") == "before_apply":
+            current["status"] = plan_mod.FAILED
+            await _stop_on_failure(
+                session, turn, fresh, "画布已变化，结果未自动应用，请核对图片墙。"
+            )
+            return turn
         if run.status is RunStatus.FAILED:
             await _reflect(session, turn, run, failure_kind)
             await session.refresh(turn)

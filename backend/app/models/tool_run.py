@@ -39,6 +39,8 @@ class ToolRun(UUIDBase):
     progress: Mapped[int] = mapped_column(default=0)
     stage: Mapped[str] = mapped_column(String(64), default="")
     params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # 服务端保存，独立于用户/模型提供的工具参数；旧任务和不依赖画布的任务为空。
+    canvas_guard: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     result: Mapped[dict] = mapped_column(JSONB, default=dict)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     failure_kind: Mapped[str | None] = mapped_column(String(32), default=None)

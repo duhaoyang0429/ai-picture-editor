@@ -106,6 +106,7 @@ class AuthorizationScope(BaseModel):
     canvas_asset_id: str | None = None
     expected_canvas_key: str
     expected_canvas_revision: int
+    expected_guard: dict[str, str | int | None] | None = None
     approved_deliverable_ids: list[str] = Field(default_factory=list)
     approved_required_acceptance_ids: list[str] = Field(default_factory=list)
     approved_tool_calls: int = Field(ge=0)
@@ -217,6 +218,8 @@ class PendingReconfirm(BaseModel):
     from_verification: bool = False
     verification_round: int = Field(default=0, ge=0)
     canvas_key_at_pause: str | None = None
+    canvas_conflict: Literal["before_execution", "before_apply"] | None = None
+    guard_at_pause: dict[str, str | int | None] | None = None
     proposed_extra_tool_calls: int = Field(default=0, ge=0)
     proposed_extra_image_calls: int = Field(default=0, ge=0)
     proposed_extra_revisions: int = Field(default=0, ge=0)

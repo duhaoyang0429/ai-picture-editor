@@ -129,6 +129,7 @@ export type PendingReconfirm = {
   from_verification?: boolean
   verification_round?: number
   canvas_key_at_pause?: string | null
+  canvas_conflict?: 'before_execution' | 'before_apply' | null
   proposed_extra_tool_calls: number
   proposed_extra_image_calls: number
   proposed_extra_revisions: number

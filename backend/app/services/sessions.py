@@ -143,11 +143,13 @@ async def apply_edit(
     result: dict | None = None,
     bump_revision: bool = True,
     run_id: uuid.UUID | None = None,
+    commit: bool = True,
 ) -> EditSession:
     """应用一次可撤销编辑：先截断重做分支，再写入文档快照。"""
     if run_id is not None and await find_history_for_run(session, record.id, run_id) is not None:
-        await session.commit()
-        await session.refresh(record)
+        if commit:
+            await session.commit()
+            await session.refresh(record)
         return record
 
     before = snapshot(record)
@@ -169,8 +171,9 @@ async def apply_edit(
     # 结果只进图片墙时画布没变，但仍要留一条记录，否则用户在编辑记录里找不到这次生成
     attached = await _attach(session, record, extra_assets)
     if not changed and not attached:
-        await session.commit()
-        await session.refresh(record)
+        if commit:
+            await session.commit()
+            await session.refresh(record)
         return record
 
     await session.execute(
@@ -200,8 +203,11 @@ async def apply_edit(
             "revision": record.revision,
         },
     )
-    await session.commit()
-    await session.refresh(record)
+    if commit:
+        await session.commit()
+        await session.refresh(record)
+    else:
+        await session.flush()
     return record
 
 
@@ -240,6 +246,16 @@ async def create(
 async def load(session: AsyncSession, session_id: uuid.UUID) -> EditSession:
     """不带用户过滤的读取，仅供已确认归属的后台任务使用。"""
     record = await session.get(EditSession, session_id)
+    if record is None:
+        raise SessionNotFound
+    return record
+
+
+async def lock_canvas(session: AsyncSession, session_id: uuid.UUID) -> EditSession:
+    """拿到行锁后刷新 ORM 快照，锁仅用于校验、写入所在的短事务。"""
+    record = await session.get(
+        EditSession, session_id, populate_existing=True, with_for_update=True
+    )
     if record is None:
         raise SessionNotFound
     return record

@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -51,6 +50,7 @@ from app.agent.goal_state import (
     estimate_step_image_calls,
     initial_goal_state,
     load_goal_state,
+    new_confirm_token,
     parse_iso,
     utcnow_iso,
 )
@@ -72,7 +72,8 @@ from app.models import AgentRun, EditSession, ToolRun
 from app.models.asset import AssetKind
 from app.models.tool_run import RunStatus
 from app.queue import enqueue_delayed
-from app.services import assets, goal_verify, runs, selections, sessions, tools
+from app.services import assets, canvas_guard, goal_verify, runs, selections, sessions, tools
+from app.services.canvas_guard import document_key as _canvas_key
 from app.tools import label_of, spec_of
 from app.tools.artifacts import parse_artifact_ref
 from app.tools.context import FailureKind, flatten_session
@@ -138,10 +139,6 @@ async def _schedule_delayed_recovery(
         )
     except Exception:
         logger.debug("跳过延时恢复投递 turn_id=%s（将由定时扫描兜底）", turn_id)
-
-
-def _canvas_key(document: LayerDocument) -> str:
-    return hashlib.sha256(document.model_dump_json().encode()).hexdigest()
 
 
 def _copy_steps(steps: list) -> list[dict]:
@@ -492,6 +489,30 @@ async def respond_multimodal(
     return turn
 
 
+def _rebind_selection(steps: list[dict], state: GoalState, guard: dict, doc: LayerDocument) -> None:
+    """排队冲突经用户明确确认后，后续步骤不能再使用之前的遮罩。"""
+    from app.services.agent import CannotConfirm
+
+    mask = guard.get("mask_asset_id")
+    for step in steps:
+        if (step.get("superseded") or step["status"] not in {plan_mod.PENDING, plan_mod.WAITING}
+                or not _wants_mask(step["tool"])):
+            continue
+        params = dict(step["params"])
+        if not mask and params.get("mask_asset_id"):
+            raise CannotConfirm("原选区已失效，请先重新选择区域，或取消任务。")
+        params["mask_asset_id"] = mask
+        if "revision" in params and params["revision"] is not None:
+            params["revision"] = guard["revision"]
+        step["params"] = params
+    state.selection_snapshot = (
+        SelectionSnapshot(
+            mask_asset_id=mask, canvas_width=doc.width, canvas_height=doc.height,
+            layer_ids=[layer.id for layer in doc.layers],
+        ) if mask else None
+    )
+
+
 async def confirm_goal_turn(
     session: AsyncSession,
     record: EditSession,
@@ -529,18 +550,43 @@ async def confirm_goal_turn(
             raise CannotConfirm("确认请求已过期，请刷新页面核对最新方案后再确认")
 
     steps = _copy_steps(turn.plan)
-    await session.refresh(record)
+    pending = state.pending_reconfirm
+    if pending and pending.canvas_conflict:
+        record = await sessions.lock_canvas(session, turn.session_id)
+        fresh_guard = await canvas_guard.snapshot(record)
+        if fresh_guard != pending.guard_at_pause:
+            # 旧按钮不能授权提示卡出现之后的另一次切图、撤销或重新选区。
+            pending.guard_at_pause = fresh_guard
+            pending.canvas_key_at_pause = fresh_guard["document_key"]
+            pending.confirm_token = new_confirm_token()
+            pending.reason = "核对期间画布或选区再次变化，请检查最新状态后再选择。"
+            turn.reply = pending.reason
+            _save_turn(turn, steps, state, now=now)
+            await session.commit()
+            await session.refresh(turn)
+            return turn
+    else:
+        await session.refresh(record)
+        fresh_guard = await canvas_guard.snapshot(record)
     current_doc = LayerDocument.model_validate(record.document)
-    current_key = _canvas_key(current_doc)
+    current_key = fresh_guard["document_key"]
 
     # 1) 核对画布是否在等待确认期间被用户手动改动
-    if state.phase == "awaiting_confirm" and current_key != state.authorization.canvas_key:
+    planned_mask = state.selection_snapshot.mask_asset_id if state.selection_snapshot else None
+    if state.phase == "awaiting_confirm" and (
+        current_key != state.authorization.canvas_key
+        or record.revision != state.authorization.canvas_revision
+        or str(record.current_asset_id) != state.authorization.canvas_asset_id
+        or fresh_guard["mask_asset_id"] != planned_mask
+    ):
         pause_execution_clock(state, now=now)
         state.phase = "awaiting_reconfirm"
         state.pending_reconfirm = PendingReconfirm(
             kind="canvas_changed",
             reconfirm_mode="resume",
-            reason="确认前检测到画布已被修改，请核对当前画布后再确认执行或取消。",
+            reason="确认前画布或选区已变化，请核对后再确认执行或取消。",
+            canvas_conflict="before_execution",
+            guard_at_pause=fresh_guard,
             canvas_key_at_pause=current_key,
             created_at=utcnow_iso(now),
         )
@@ -557,6 +603,7 @@ async def confirm_goal_turn(
         and current_key != state.pending_reconfirm.canvas_key_at_pause
     ):
         state.pending_reconfirm.canvas_key_at_pause = current_key
+        state.pending_reconfirm.confirm_token = new_confirm_token()
         state.pending_reconfirm.reason = (
             "等待二次核对期间画布再次变化，请确认是否基于最新画布继续执行。"
         )
@@ -567,7 +614,7 @@ async def confirm_goal_turn(
         return turn
 
     # 2) 应用二次核对的扩容授权，并区分已有修订步骤与待生成修订方案（replan_after_auth）
-    pending = state.pending_reconfirm
+    saved_run: ToolRun | None = None
     replan_after_auth_target: tuple[
         str | None, str | None, Literal["observe_after", "receipt_warning", "tool_failure"]
     ] | None = None
@@ -591,7 +638,32 @@ async def confirm_goal_turn(
                 extra_image_calls=req_images,
                 extra_revisions=req_revs,
             )
-        if pending.reconfirm_mode == "apply_proposed_steps" or pending.proposed_steps:
+        if pending.canvas_conflict:
+            if pending.canvas_conflict == "before_apply":
+                step = next((s for s in steps if s["id"] == pending.step_id), None)
+                if not step or step["status"] != plan_mod.WAITING:
+                    raise CannotConfirm("此步骤已更新，请刷新后重试。")
+                if not pending.source_run_id or step.get("run_id") != pending.source_run_id:
+                    raise CannotConfirm("待应用结果已变化，请刷新后重试。")
+                saved_run = await runs.lock(session, uuid.UUID(pending.source_run_id))
+                if (
+                    saved_run.user_id != turn.user_id or saved_run.session_id != record.id
+                    or saved_run.tool != step["tool"]
+                    or saved_run.status is not RunStatus.SUCCEEDED
+                    or not (saved_run.result or {}).get("deferred_edit")
+                ):
+                    raise CannotConfirm("该步骤没有可采用的结果。")
+                try:
+                    await tools.apply_saved_edit(session, record, saved_run)
+                except tools.InvalidParams as exc:
+                    raise CannotConfirm(str(exc)) from exc
+                fresh_guard = await canvas_guard.snapshot(record)
+                current_key = fresh_guard["document_key"]
+                # 原步骤已经执行过。恢复终态处理，包括交付物同步、观察和后续步骤。
+                step["status"] = plan_mod.RUNNING
+            else:
+                _rebind_selection(steps, state, fresh_guard, current_doc)
+        elif pending.reconfirm_mode == "apply_proposed_steps" or pending.proposed_steps:
             new_steps: list[dict[str, Any]] = []
             for step in steps:
                 if step.get("superseded"):
@@ -655,6 +727,7 @@ async def confirm_goal_turn(
         str(record.current_asset_id) if record.current_asset_id else None
     )
     state.authorization.expected_canvas_key = current_key
+    state.authorization.expected_guard = fresh_guard
     state.authorization.expected_canvas_revision = record.revision
 
     for step in steps:
@@ -666,6 +739,21 @@ async def confirm_goal_turn(
     start_execution_clock(state, now=now)
     turn.status = RunStatus.RUNNING
     turn.error = None
+    if saved_run is not None:
+        _save_turn(turn, steps, state, now=now)
+        await session.flush()
+        proceed = await _handle_goal_step_terminal(
+            session, turn.id, saved_run, already_locked_turn=turn, failure_kind=None,
+            observer_client=observer_client, now=now,
+        )
+        if not proceed:
+            await session.refresh(turn)
+            return turn
+        return await advance_goal_turn(
+            session, turn, now=now, observer_client=observer_client,
+            verifier_client=verifier_client,
+        )
+
     # 若此前终验 reconfirm 尚未生成修复步骤：同事务原子进入 verifying 补规划检查点
     if verify_replan_round is not None:
         prep_status, ver_ctx = goal_verify.prepare_verification_checkpoint_in_tx(
@@ -1075,14 +1163,20 @@ async def advance_goal_turn(
             return turn
 
         current_doc = LayerDocument.model_validate(record.document)
-        current_key = _canvas_key(current_doc)
-        if current_key != state.authorization.expected_canvas_key:
+        dispatch_guard = await canvas_guard.snapshot(record)
+        current_key = dispatch_guard["document_key"]
+        if current_key != state.authorization.expected_canvas_key or (
+            state.authorization.expected_guard is not None
+            and dispatch_guard != state.authorization.expected_guard
+        ):
             pause_execution_clock(state, now=now)
             state.phase = "awaiting_reconfirm"
             state.pending_reconfirm = PendingReconfirm(
                 kind="canvas_changed",
                 reconfirm_mode="resume",
-                reason="执行期间检测到画布已被手动修改，已暂停后续步骤，请核对后确认继续或取消。",
+                reason="派发前画布或选区已变化，已暂停后续步骤，请核对后确认继续或取消。",
+                canvas_conflict="before_execution",
+                guard_at_pause=dispatch_guard,
                 step_id=next_step["id"],
                 canvas_key_at_pause=current_key,
                 created_at=utcnow_iso(now),
@@ -1139,6 +1233,7 @@ async def advance_goal_turn(
             next_step["params"],
             turn.session_id,
             commit=False,
+            dispatch_guard=dispatch_guard,
         )
         run_id_str = str(run.id)
         next_step["run_id"] = run_id_str
@@ -1381,6 +1476,41 @@ async def _handle_goal_step_terminal(
         await session.commit()
         return False
 
+    conflict = (run.result or {}).get("canvas_conflict")
+    if failure_kind == FailureKind.TARGET_MISSING and run.canvas_guard:
+        latest = await sessions.load_fresh(session, turn.session_id)
+        if await canvas_guard.snapshot(latest) != run.canvas_guard:
+            conflict = "before_execution"
+    if conflict in {"before_execution", "before_apply"}:
+        # 排队时未调用提供方，释放额度。已生成的候选只计费一次，确认后复用原结果。
+        generated = conflict == "before_apply"
+        settle_reservation(state, res_id, consumed=generated)
+        pause_execution_clock(state, now=now)
+        record = await sessions.load_fresh(session, turn.session_id)
+        guard = await canvas_guard.snapshot(record)
+        current["status"] = plan_mod.WAITING
+        if not generated:
+            current["run_id"] = None
+        if generated:
+            reason = (
+                "处理期间画布或选区已变化。生成结果已保存到图片墙，当前画布保持不变。"
+                if run.result.get("asset_ids")
+                else "处理期间画布或选区已变化，编辑结果尚未应用。"
+            )
+        else:
+            reason = "排队期间画布或选区已变化，这一步还未执行。"
+        state.phase = "awaiting_reconfirm"
+        state.pending_reconfirm = PendingReconfirm(
+            kind="canvas_changed", reason=reason, step_id=current["id"],
+            source_run_id=str(run.id), canvas_conflict=conflict, guard_at_pause=guard,
+            canvas_key_at_pause=guard["document_key"], created_at=utcnow_iso(now),
+        )
+        turn.status = RunStatus.QUEUED
+        turn.reply = reason
+        _save_turn(turn, steps, state, now=now)
+        await session.commit()
+        return False
+
     # 2) 失败态按失败类型确定性分流（网络/限流/缺层/权限等无视觉产物错误绝不盲目调用 VLM）
     if run.status is RunStatus.FAILED:
         route = classify_failure_route(
@@ -1425,6 +1555,14 @@ async def _handle_goal_step_terminal(
         pre_rev = current.get("pre_canvas_revision")
         if receipt.get("canvas_mutated"):
             if pre_rev is None or record.revision <= int(pre_rev) + 1:
+                if pre_rev is not None and record.revision == int(pre_rev) + 1:
+                    # 自己的写入使旧修订的选区失效，新选区须再次确认。
+                    state.authorization.expected_guard = {
+                        "revision": record.revision,
+                        "asset_id": str(record.current_asset_id),
+                        "document_key": fresh_key,
+                        "mask_asset_id": None,
+                    }
                 state.authorization.expected_canvas_key = fresh_key
                 state.authorization.expected_canvas_revision = record.revision
         elif pre_key is None or fresh_key == pre_key:
