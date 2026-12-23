@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,9 @@ from app.agent.multimodal_observer import ObservationResult
 from app.agent.multimodal_planner import MultimodalChatCallable
 from app.agent.multimodal_verifier import (
     DeliverableImageInput,
+    DeliverableOCREvidence,
+    DeterministicCheckResult,
+    DraftEvidence,
     VerificationRequest,
     VerificationResult,
     verify_multimodal,
@@ -271,6 +275,62 @@ async def _materialize_deliverables(
     return items, baseline_image, initial_draft_images, canvas_snapshot_ids
 
 
+def _draft_evidence(state: GoalState, images: list[tuple[str, bytes]]) -> DraftEvidence | None:
+    """Reuse first-round evidence only for a complete, unchanged, authorized set."""
+    v = state.verification
+    snapshots = v.initial_deliverables_snapshot
+    if not images or len(images) != len(snapshots) or not v.history:
+        return None
+    first = v.history[-1]
+    if (
+        first.get("round") != 1
+        or first.get("deliverables") != snapshots
+        or first.get("acceptance") != [a.model_dump(mode="json") for a in state.acceptance]
+        or not state.authorization.confirmed
+    ):
+        return None
+    try:
+        drafts = [DeliverableState.model_validate(s) for s in snapshots]
+        checks = [DeterministicCheckResult(**d) for d in first["deterministic_checks"]]
+        ocr = [DeliverableOCREvidence(**o) for o in first["ocr_evidence"]]
+    except (KeyError, ValueError, TypeError):
+        return None
+    ids = [d.deliverable_id for d in drafts]
+    if (
+        ids != [d.deliverable_id for d in state.deliverables]
+        or len(set(ids)) != len(ids)
+        or set(ids) != set(state.authorization.approved_deliverable_ids)
+        or len({d.artifact_ref for d in drafts}) != len(ids)
+        or len(checks) != len(ids)
+        or first.get("image_hashes") != [hashlib.sha256(raw).hexdigest() for _, raw in images]
+    ):
+        return None
+    # Compare raw constraint fields independently, including partial width/height changes.
+    mutable = {"artifact_ref", "description", "status", "resolved_asset_id", "history_refs"}
+    for old, new, check in zip(drafts, state.deliverables, checks, strict=True):
+        if (
+            old.status != "ready"
+            or not old.resolved_asset_id
+            or old.resolved_asset_id != check.asset_id
+            or old.deliverable_id != check.deliverable_id
+            or old.artifact_ref != check.artifact_ref
+            or old.model_dump(exclude=mutable) != new.model_dump(exclude=mutable)
+            or check.hard_failures
+        ):
+            return None
+    needs_text = any(d.required_texts or d.forbidden_texts for d in drafts) or any(
+        a.check_by == "ocr" or a.expected_texts or a.forbidden_texts for a in state.acceptance
+    )
+    if needs_text or ocr:
+        if [(o.deliverable_id, o.artifact_ref) for o in ocr] != [
+            (d.deliverable_id, d.artifact_ref) for d in drafts
+        ]:
+            return None
+        if any(o.conflicts or (needs_text and o.status != "ok") for o in ocr):
+            return None
+    return DraftEvidence(checks, ocr)
+
+
 def prepare_verification_checkpoint_in_tx(
     turn: AgentRun,
     steps: list[dict[str, Any]],
@@ -425,6 +485,7 @@ def _record_verification_round(
     *,
     round_num: int,
     now: datetime | None,
+    image_hashes: list[str],
 ) -> None:
     v = state.verification
     v.rounds_completed = max(v.rounds_completed, round_num)
@@ -438,8 +499,28 @@ def _record_verification_round(
     v.ocr_evidence = list(ver_res.ocr_evidence)
     v.uncertain_points = list(ver_res.uncertain_points)
     v.guardrail_notes = list(ver_res.guardrail_notes)
+    v.selected_version = None
+    v.recommended_version = ver_res.recommended_version
+    v.selection_reason = ver_res.selection_reason
     if round_num >= 2:
         v.repaired_deliverables_snapshot = [d.model_dump(mode="json") for d in state.deliverables]
+        if ver_res.verdict == "pass":
+            v.selected_version = ver_res.evaluated_version or "repaired"
+    if v.selected_version == "initial":
+        # Switch only immutable delivery pointers. Never rewrite the canvas or executed plan.
+        restored = [DeliverableState.model_validate(s) for s in v.initial_deliverables_snapshot]
+        for old, current in zip(restored, state.deliverables, strict=True):
+            old.history_refs = list(
+                dict.fromkeys(
+                    ref
+                    for ref in [*current.history_refs, current.artifact_ref]
+                    if ref != old.artifact_ref
+                )
+            )
+        state.deliverables = restored
+    evaluated = [d.model_dump(mode="json") for d in state.deliverables]
+    if ver_res.evaluated_version == "initial":
+        evaluated = v.initial_deliverables_snapshot
     v.history.append(
         {
             "round": round_num,
@@ -455,7 +536,18 @@ def _record_verification_round(
             "ocr_evidence": list(ver_res.ocr_evidence),
             "uncertain_points": list(ver_res.uncertain_points),
             "guardrail_notes": list(ver_res.guardrail_notes),
-            "deliverables": [d.model_dump(mode="json") for d in state.deliverables],
+            "deliverables": evaluated,
+            "evaluated_version": ver_res.evaluated_version,
+            "selected_version": v.selected_version,
+            "recommended_version": v.recommended_version,
+            "selection_reason": v.selection_reason,
+            "repaired_evidence": ver_res.repaired_evidence,
+            "acceptance": [a.model_dump(mode="json") for a in state.acceptance],
+            "image_hashes": (
+                v.history[-1]["image_hashes"]
+                if ver_res.evaluated_version == "initial"
+                else image_hashes
+            ),
             "at": utcnow_iso(now),
         }
     )
@@ -549,6 +641,12 @@ async def execute_verification_phase2_and_3(
         # 释放数据库读/快照事务后再发起外部 VLM 调用
         await session.commit()
 
+        image_hashes = [hashlib.sha256(d.image_bytes or b"").hexdigest() for d in items]
+        draft = (
+            _draft_evidence(state_snap, draft_imgs)
+            if round_num == 2 and not post_auth_replan
+            else None
+        )
         ver_res = await verify_multimodal(
             VerificationRequest(
                 goal=ver_ctx["goal_text"],
@@ -556,6 +654,7 @@ async def execute_verification_phase2_and_3(
                 acceptance=ver_ctx["acceptance_snapshot"],
                 baseline_image=baseline_img,
                 initial_draft_images=draft_imgs,
+                draft_evidence=draft,
                 verification_round=round_num,
                 post_auth_replan=post_auth_replan,
                 budget_hint=ver_ctx["budget_hint"],
@@ -641,7 +740,9 @@ async def execute_verification_phase2_and_3(
             return False
 
         settle_reservation(state, vlm_res_id, consumed=True)
-        _record_verification_round(state, ver_res, round_num=round_num, now=now)
+        _record_verification_round(
+            state, ver_res, round_num=round_num, now=now, image_hashes=image_hashes
+        )
 
         # 1) pass -> 真正业务验收通过
         if ver_res.verdict == "pass":

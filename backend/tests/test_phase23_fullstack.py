@@ -15,6 +15,7 @@ import io
 import uuid
 import zipfile
 
+import pytest
 from PIL import Image
 
 from app import storage
@@ -188,8 +189,9 @@ async def test_phase23_canvas_deliverable_uses_export_rendered_snapshot_fullstac
     assert all(group["session_id"] is not None for group in library)
 
 
+@pytest.mark.parametrize("preferred", ["repaired", "initial", "review"])
 async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(
-    signed_in, monkeypatch
+    signed_in, monkeypatch, preferred
 ):
     """第 1 轮终验触发 repair -> 超用户授权挂起二次确认 -> 确认修复 -> 第 2 轮带初稿复验通过。"""
     edit_calls = 0
@@ -234,6 +236,7 @@ async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(
         )
 
     verify_rounds_seen: list[tuple[int, int]] = []
+    versions: dict[str, bytes] = {}
 
     async def two_round_verify(req, **kw):
         verify_rounds_seen.append((req.verification_round, len(req.initial_draft_images)))
@@ -273,20 +276,32 @@ async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(
             return await _real_verify(req, model_client=r1_client)
 
         async def r2_client(messages, tools, tool_choice):
+            assert req.draft_evidence is not None
+            assert "preferred_version" in tools[0]["function"]["parameters"]["required"]
+            versions["initial"] = req.initial_draft_images[0][1]
+            versions["repaired"] = req.deliverables[0].image_bytes
+            reason = {
+                "initial": "初稿经对比可见暖阳，亮度足够，修复版高光过曝。",
+                "repaired": "修复版亮度显著优于初稿，主体与氛围均达标。",
+                "review": "修复版高光过曝，初稿较好但明暗仍待核实。",
+            }[preferred]
+            decision = "uncertain" if preferred == "review" else "pass"
             return MultimodalModelResponse(
                 tool_calls=[
                     {
                         "id": "call_v2",
                         "name": "submit_verification_verdict",
                         "args": {
-                            "verdict": "pass",
-                            "summary": "修复版亮度显著优于初稿，主体与氛围均达标。",
-                            "goal_direct_assessment": "完整达成用户目标。",
+                            "preferred_version": "initial" if preferred == "review" else preferred,
+                            "selection_reason": reason,
+                            "verdict": decision,
+                            "summary": reason,
+                            "goal_direct_assessment": reason,
                             "criteria_results": [
-                                {"criterion_id": "c1", "status": "pass", "evidence": "温暖明亮"}
+                                {"criterion_id": "c1", "status": decision, "evidence": reason}
                             ],
                             "deliverable_assessments": [
-                                {"deliverable_id": "d1", "status": "pass", "evidence": "优于初稿"}
+                                {"deliverable_id": "d1", "status": decision, "evidence": reason}
                             ],
                         },
                     }
@@ -336,13 +351,47 @@ async def test_phase23_bounded_repair_reconfirm_and_round2_reverify_fullstack(
     finished = await _drive_until_pause_or_done(sid, signed_in)
     assert resumed["plan_version"] == 2
     assert finished["status"] == "succeeded"
-    assert finished["goal_phase"] == "completed"
-    assert finished["goal_achieved"] is True
     assert verify_rounds_seen == [(1, 0), (2, 1)]
     assert finished["verification"]["rounds_completed"] == 2
     assert len(finished["verification"]["initial_deliverables_snapshot"]) == 1
     assert len(finished["verification"]["repaired_deliverables_snapshot"]) == 1
     assert len(finished["verification"]["history"]) == 2
+    verification = finished["verification"]
+    initial = verification["initial_deliverables_snapshot"][0]
+    repaired = verification["repaired_deliverables_snapshot"][0]
+    assert initial["resolved_asset_id"] != repaired["resolved_asset_id"]
+    assert versions["initial"] != versions["repaired"]
+    assert edit_calls == 1
+    assert finished["budget"]["used_revisions"] == 1
+    delivery = finished["deliverables"][0]
+    if preferred == "review":
+        assert finished["goal_phase"] == "needs_human_review"
+        assert finished["goal_achieved"] is False
+        assert verification["selected_version"] is None
+        assert verification["recommended_version"] == "initial"
+        assert delivery["resolved_asset_id"] == repaired["resolved_asset_id"]
+        return
+    assert finished["goal_phase"] == "completed"
+    assert finished["goal_achieved"] is True
+    assert verification["selected_version"] == preferred
+    chosen = initial if preferred == "initial" else repaired
+    assert delivery["resolved_asset_id"] == chosen["resolved_asset_id"]
+    assert delivery["artifact_ref"] == chosen["artifact_ref"]
+    assert verification["deterministic_checks"][0]["asset_id"] == chosen["resolved_asset_id"]
+    if preferred == "initial":
+        assert delivery["history_refs"] == ["step:r2_1"]
+        assert (
+            verification["history"][1]["repaired_evidence"]["deterministic_checks"][0]["asset_id"]
+            == repaired["resolved_asset_id"]
+        )
+        assert "初稿" in finished["reply"]
+    endpoint = f"{url}/messages/{turn['id']}/deliverables"
+    single = await signed_in.get(f"{endpoint}/d1")
+    assert single.content == versions[preferred]
+    archive = await signed_in.get(f"{endpoint}/export")
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as zf:
+        (image_name,) = [n for n in zf.namelist() if n.endswith(".png")]
+        assert zf.read(image_name) == versions[preferred]
 
 
 async def test_phase23_concurrent_cancel_during_verifying_fullstack(signed_in, monkeypatch):

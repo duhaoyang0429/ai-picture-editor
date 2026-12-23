@@ -155,6 +155,9 @@ export type DeliverableAssessment = {
 }
 
 export type GoalVerification = {
+  selected_version?: 'initial' | 'repaired' | null
+  recommended_version?: 'initial' | 'repaired' | null
+  selection_reason?: string
   rounds_completed: number
   repair_rounds_used: number
   max_repair_rounds: number

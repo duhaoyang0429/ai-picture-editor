@@ -47,6 +47,7 @@ from app.tools import ToolSpec
 _VERIFY_TOOL_NAME = "submit_verification_verdict"
 
 VerificationVerdict = Literal["pass", "repair", "reconfirm", "uncertain"]
+CandidateVersion = Literal["initial", "repaired"]
 SizePrecision = Literal["exact_pixels", "ratio_only", "unspecified"]
 
 _TRANSPARENT_TOOLS = frozenset({"remove_background", "split_layers", "promote_object_to_layer"})
@@ -192,6 +193,16 @@ class RawVerificationVerdict(BaseModel):
     repair_steps: list[PlannedStepIn] = Field(default_factory=list, max_length=plan_mod.MAX_STEPS)
     deliverable_updates: list[DeliverableUpdate] = Field(default_factory=list, max_length=12)
     ref_remap: dict[str, str] = Field(default_factory=dict)
+    preferred_version: CandidateVersion | None = None
+    selection_reason: str = Field(default="", max_length=400)
+
+
+@dataclass(frozen=True)
+class DraftEvidence:
+    """Evidence bound to the exact first-round files and the same acceptance contract."""
+
+    checks: list[DeterministicCheckResult]
+    ocr: list[DeliverableOCREvidence]
 
 
 @dataclass(frozen=True)
@@ -207,6 +218,7 @@ class VerificationRequest:
     next_batch_prefix: str = "r2_"
     vision_max_edge: int = 768
     force_ocr: bool = False
+    draft_evidence: DraftEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -230,6 +242,10 @@ class VerificationResult:
     error: str | None = None
     usage: PlanUsage = PlanUsage()
     prompt_tag: str = MULTIMODAL_VERIFIER_SYSTEM.tag
+    evaluated_version: CandidateVersion | None = None
+    recommended_version: CandidateVersion | None = None
+    selection_reason: str = ""
+    repaired_evidence: dict[str, Any] | None = None
 
 
 def _partition_acceptance(
@@ -671,10 +687,12 @@ async def run_ocr_checks(
     return evidences
 
 
-def _verifier_tool_schema(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+def _verifier_tool_schema(
+    specs: Sequence[ToolSpec], *, compare: bool = False
+) -> list[dict[str, Any]]:
     tool_names = [spec.name for spec in specs]
     ratio_values = [ratio.value for ratio in Ratio]
-    return [
+    tools: list[dict[str, Any]] = [
         {
             "type": "function",
             "function": {
@@ -782,6 +800,20 @@ def _verifier_tool_schema(specs: Sequence[ToolSpec]) -> list[dict[str, Any]]:
             },
         }
     ]
+    if compare:
+        params = tools[0]["function"]["parameters"]
+        params["properties"].update(
+            {
+                "preferred_version": {
+                    "type": "string",
+                    "enum": ["initial", "repaired"],
+                    "description": "选一整套交付物。所有判定与逐项证据必须针对所选版本。",
+                },
+                "selection_reason": {"type": "string", "maxLength": 400},
+            }
+        )
+        params["required"].extend(["preferred_version", "selection_reason"])
+    return tools
 
 
 def _build_verifier_messages(
@@ -839,6 +871,20 @@ def _build_verifier_messages(
             f"{request.next_batch_prefix}2）",
         ),
     ]
+    if request.draft_evidence is not None:
+        draft = request.draft_evidence
+        text_parts.append(
+            _wrap_data(
+                "initial_evidence",
+                json.dumps(
+                    {
+                        "deterministic": [d.to_dict() for d in draft.checks],
+                        "ocr": [o.to_dict() for o in draft.ocr],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
     if request.post_auth_replan:
         text_parts.append(
             _wrap_data(
@@ -1296,7 +1342,17 @@ async def verify_multimodal(
     specs = _resolve_allowed_specs(allowed_tools)
     messages = _build_verifier_messages(request, specs, det_checks, ocr_evidences)
     client = model_client or _default_model_client(provider=provider, model=model)
-    tool_schema = _verifier_tool_schema(specs)
+    draft = request.draft_evidence
+    compare = (
+        request.verification_round == 2
+        and not request.post_auth_replan
+        and draft is not None
+        and len(request.initial_draft_images) == deliv_count
+        and all(raw for _, raw in request.initial_draft_images)
+        and [c.deliverable_id for c in draft.checks]
+        == [d.deliverable_id for d in request.deliverables]
+    )
+    tool_schema = _verifier_tool_schema(specs, compare=compare)
     tool_choice = {"type": "function", "function": {"name": _VERIFY_TOOL_NAME}}
 
     resp = await client(messages, tool_schema, tool_choice)
@@ -1345,6 +1401,52 @@ async def verify_multimodal(
             usage=usage,
         )
 
+    # A version is a server-owned set, never an arbitrary reference supplied by the model.
+    reason = parsed.selection_reason.strip()
+    preference = parsed.preferred_version
+    # Objective regression alone can rank a candidate for review, never approve it.
+    prefer_draft_for_review = (
+        compare
+        and draft is not None
+        and not any(c.hard_failures for c in draft.checks)
+        and not any(o.conflicts for o in draft.ocr)
+        and (any(c.hard_failures for c in det_checks) or any(o.conflicts for o in ocr_evidences))
+    )
+    regression_reason = "修复版有明确的规格或文字冲突，建议优先复核初稿。"
+    invalid_selection = (
+        (not compare and preference is not None)
+        or (compare and (not preference or not reason))
+        or (preference == "initial" and parsed.verdict not in {"pass", "uncertain"})
+    )
+    if invalid_selection:
+        return VerificationResult(
+            verdict="uncertain",
+            model_verdict=parsed.verdict,
+            goal_achieved=False,
+            summary=(
+                regression_reason
+                if prefer_draft_for_review
+                else "复验未提供有效的整套版本选择及依据，已转人工复核。"
+            ),
+            model_summary=parsed.summary,
+            goal_direct_assessment=parsed.goal_direct_assessment,
+            verification_round=request.verification_round,
+            deterministic_checks=[c.to_dict() for c in det_checks],
+            ocr_evidence=[o.to_dict() for o in ocr_evidences],
+            guardrail_notes=["invalid_version_selection"],
+            recommended_version="initial" if prefer_draft_for_review else None,
+            selection_reason=regression_reason if prefer_draft_for_review else "",
+            usage=usage,
+        )
+
+    repaired_evidence = None
+    if preference == "initial" and draft is not None:
+        repaired_evidence = {
+            "deterministic_checks": [c.to_dict() for c in det_checks],
+            "ocr_evidence": [o.to_dict() for o in ocr_evidences],
+        }
+        det_checks, ocr_evidences = draft.checks, draft.ocr
+
     (
         effective_verdict,
         effective_summary,
@@ -1360,6 +1462,22 @@ async def verify_multimodal(
         ocr_evidences=ocr_evidences,
         verification_round=request.verification_round,
     )
+
+    if preference == "initial" and effective_verdict == "pass" and uncertain_points:
+        effective_verdict = "uncertain"
+        effective_summary = "初稿仍有待核实事项，已转人工复核。"
+        guardrail_notes.append("unresolved_draft_uncertainty")
+    if preference == "initial" and effective_verdict == "pass":
+        effective_summary = f"已选用通过复验的初稿。{reason}"
+
+    recommendation = None
+    if effective_verdict == "uncertain":
+        if prefer_draft_for_review and preference != "initial":
+            recommendation, reason = "initial", regression_reason
+        elif not any(c.hard_failures for c in det_checks) and not any(
+            o.conflicts for o in ocr_evidences
+        ):
+            recommendation = preference
 
     return VerificationResult(
         verdict=effective_verdict,
@@ -1384,4 +1502,8 @@ async def verify_multimodal(
         deliverable_updates=[u.model_dump(mode="json") for u in parsed.deliverable_updates],
         ref_remap={str(k): str(v) for k, v in parsed.ref_remap.items()},
         usage=usage,
+        evaluated_version=preference,
+        recommended_version=recommendation,
+        selection_reason=reason if compare else "",
+        repaired_evidence=repaired_evidence,
     )

@@ -161,6 +161,8 @@ export default function GoalDeliverables({
   const [compareId, setCompareId] = useState<string | null>(null)
 
   const allowActions = kind !== 'intermediate'
+  const selectedVersion = kind === 'verified' ? turn.verification?.selected_version : null
+  const recommendedVersion = kind === 'review' ? turn.verification?.recommended_version : null
   const hasResolved = deliverables.some((item) => Boolean(item.resolved_asset_id))
   const showDeliverables = deliverables.length > 0 && (allowActions || hasResolved)
   const previewItem = deliverables.find((item) => item.deliverable_id === previewId) ?? null
@@ -190,6 +192,19 @@ export default function GoalDeliverables({
             </span>
           </div>
           <p className="text-muted text-[10px] leading-relaxed">{meta.note}</p>
+          {selectedVersion && (
+            <p className="text-ink text-[11px] leading-relaxed">
+              {selectedVersion === 'initial'
+                ? '初稿通过复验，预览与下载已切回初稿。画布保持原状。'
+                : '修复版通过复验，预览与下载使用修复版。'}
+            </p>
+          )}
+          {recommendedVersion && (
+            <p className="text-ink text-[11px] leading-relaxed">
+              建议优先复核{recommendedVersion === 'initial' ? '初稿' : '修复版'}。两版均未确认通过，当前下载仍为修复版。
+              {turn.verification?.selection_reason}
+            </p>
+          )}
 
           {allowActions && (
             <Button
@@ -674,7 +689,7 @@ function CompareModal({ pair, onClose }: { pair: ComparePair; onClose: () => voi
 
       <footer className="border-line flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3">
         <span className="text-faint text-[11px]">
-          {pair.ratio ? `比例 ${pair.ratio} · ` : ''}左侧为修复前初稿，右侧为修复后成品
+          {pair.ratio ? `比例 ${pair.ratio} · ` : ''}左侧为初稿，右侧为修复版
         </span>
         <Button variant="outline" size="sm" onClick={onClose}>
           关闭对比

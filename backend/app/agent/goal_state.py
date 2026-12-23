@@ -199,6 +199,9 @@ class VerificationState(BaseModel):
     guardrail_notes: list[str] = Field(default_factory=list)
     initial_deliverables_snapshot: list[dict[str, Any]] = Field(default_factory=list)
     repaired_deliverables_snapshot: list[dict[str, Any]] = Field(default_factory=list)
+    selected_version: Literal["initial", "repaired"] | None = None
+    recommended_version: Literal["initial", "repaired"] | None = None
+    selection_reason: str = ""
     history: list[dict[str, Any]] = Field(default_factory=list)
 
 
